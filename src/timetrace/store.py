@@ -257,7 +257,10 @@ class Store:
         out = []
         for row in rows:
             pause = _row_to_pause(row)
-            if start is not None and (pause.end_ts or pause.start_ts) <= start:
+            # 开放暂停（end_ts IS NULL）一直持续到现在：只要它在区间开始之后还没结束，
+            # 哪怕开始时间早于区间起点，也仍然盖住了这个区间。以前拿
+            # `(end_ts or start_ts) <= start` 判断，会把跨区间起点的开放暂停整段丢掉。
+            if start is not None and pause.end_ts is not None and pause.end_ts <= start:
                 continue
             if end is not None and pause.start_ts >= end:
                 continue
@@ -453,6 +456,17 @@ class InstanceLock:
         if not current:
             return True  # 查不到（权限不够/平台不支持）：不猜，按老规矩办
         return _exe_basename(current) == _exe_basename(existing.exe_path)
+
+    def is_running(self) -> bool:
+        """当前是否真有一个活着的实例持有锁（PID 活着且程序对得上）。
+
+        `status` / `doctor` / 控制面板都用它，而不是只查 `pid_alive`：
+        PID 被别的程序回收时，锁文件还在但已经不算在跑。
+        """
+        holder = self.holder()
+        if holder is None:
+            return False
+        return self._still_running(holder)
 
     def acquire(self, *, force: bool = False) -> LockHolder:
         existing = self.holder()

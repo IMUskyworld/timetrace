@@ -8,6 +8,8 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -53,6 +55,31 @@ def test_launcher_lines_会先写自启日志再拉起(home_dir: Path):
     assert joined.index("echo %date%") < joined.index('start "timetrace"'), "要先留痕再拉起"
     assert "-m timetrace track" in joined
     assert f'--home "{home_dir}"' in joined
+
+
+def test_launcher_lines_用_chcp_切到_UTF8(home_dir: Path):
+    """cmd.exe 默认按系统代码页读 .cmd；中文路径的脚本必须先切 UTF-8。"""
+    lines = launcher_lines(home_dir)
+    assert lines[0] == "@echo off"
+    assert lines[1].lower() == "chcp 65001 >nul"
+    assert lines.index("chcp 65001 >nul") < next(
+        index for index, line in enumerate(lines) if line.startswith("rem ")
+    )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="需要 cmd.exe 解析 .cmd")
+def test_自启脚本在中文路径下真的能执行(tmp_path: Path):
+    home = tmp_path / "中文 目录" / "数据"
+    lines = launcher_lines(home)
+    # 只执行日志/建目录这两行：真正的 start 会拉起一个常驻 tracker，不在测试里跑。
+    body = [line for line in lines if not line.startswith("start ")]
+    script = tmp_path / "launcher-test.cmd"
+    script.write_text("\r\n".join(body) + "\r\n", encoding="utf-8")
+    result = subprocess.run(["cmd", "/d", "/c", str(script)], capture_output=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    log = autostart_log(home)
+    assert log.exists(), "中文路径下 mkdir / echo 重定向静默失败了（chcp 65001 没生效？）"
+    assert "autostart launched" in log.read_text(encoding="utf-8")
 
 
 def test_last_autostart_launch_读最后一行(home_dir: Path):
@@ -592,6 +619,20 @@ def test_不带参数默认_status_并给一行提示(tmp_path: Path, monkeypatc
     out = capsys.readouterr().out
     assert "数据目录" in out, "先跑 status"
     assert "--help" in out and "report --range today" in out, "再给一行下一步提示"
+
+
+def test_status_从未记录时不编造开始时间(tmp_path: Path, capsys):
+    """只跑过 pause 建了库、从没 track 过：不能把当前时间当成「上次记录」的开始。"""
+    home = tmp_path / "h"
+    paths = Paths.resolve(home).ensure()
+    store = Store(paths.db).initialize()
+    store.close()
+    args = build_parser().parse_args(["status", "--home", str(home)])
+    assert cmd_status(args) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "还没有记录过" in out
+    assert "可能被杀掉过" not in out
+    assert "结束时间未知" not in out
 
 
 def test_显式_status_不带那行提示(tmp_path: Path, monkeypatch, capsys):

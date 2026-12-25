@@ -188,6 +188,19 @@ def test_pauses_按区间过滤(home_dir: Path):
         assert len(store.pauses()) == 2
 
 
+def test_pauses_跨区间起点的开放暂停仍然算命中(home_dir: Path):
+    """开放暂停没有 end_ts，会一直持续到现在 —— 哪怕它比区间起点早得多。"""
+    with make_store(home_dir) as store:
+        store.open_pause(at("08:00"), "通宵会议")
+        assert [pause.note for pause in store.pauses(at("09:00"), at("10:00"))] == ["通宵会议"]
+        assert store.pauses(at("06:00"), at("07:00")) == []
+        assert [pause.note for pause in store.pauses(at("08:30"))] == ["通宵会议"]
+        store.close_pause(at("09:00"))
+        # 闭合暂停仍按半开区间 [start, end) 过滤
+        assert store.pauses(at("09:00"), at("10:00")) == []
+        assert [pause.note for pause in store.pauses(at("08:00"), at("09:00"))] == ["通宵会议"]
+
+
 # ------------------------------------------------------------------ 清理与导出
 
 

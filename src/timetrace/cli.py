@@ -48,6 +48,7 @@ from timetrace.timeutil import (
     format_duration,
     format_local,
     format_percent,
+    iso_to_epoch,
     now_epoch,
     parse_range,
 )
@@ -308,10 +309,11 @@ def _open_store(paths: Paths, *, create: bool = True) -> Store:
 
 
 def _lock_state(paths: Paths) -> str:
-    holder = InstanceLock(paths.lock).holder()
+    lock = InstanceLock(paths.lock)
+    holder = lock.holder()
     if holder is None:
         return "空闲（没有实例在跑）"
-    alive = winapi.pid_alive(holder.pid) if sys.platform == "win32" else True
+    alive = lock.is_running()
     return f"{holder.describe()}，{'在跑' if alive else '已退出（陈旧锁，下次启动会自动接管）'}"
 
 
@@ -583,10 +585,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
 
 
 def _tracker_is_running(paths: Paths) -> bool:
-    holder = InstanceLock(paths.lock).holder()
-    if holder is None:
-        return False
-    return winapi.pid_alive(holder.pid) if sys.platform == "win32" else True
+    return InstanceLock(paths.lock).is_running()
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -609,10 +608,18 @@ def cmd_status(args: argparse.Namespace) -> int:
         # 这两个 meta 属于**不同的一次运行**：last_start 在本次 track 起来时就写了，
         # last_stop 还留着上一次的收尾时间。正在跑的时候把它们拼成"A → B"会得到
         # "18:31 → 18:28"这种结束早于开始的胡话 —— 所以先分清在不在跑。
-        started_epoch = _epoch_of(store.meta_get(META_LAST_START))
+        started_raw = store.meta_get(META_LAST_START)
+        started_epoch = iso_to_epoch(started_raw) if started_raw else None
         stopped_raw = store.meta_get(META_LAST_STOP)
         if _tracker_is_running(paths):
-            _out(f"正在记录  从 {format_local(started_epoch)} 起（本进程还没写过 last_stop）")
+            if started_epoch is not None:
+                _out(f"正在记录  从 {format_local(started_epoch)} 起（本进程还没写过 last_stop）")
+            else:
+                _out("正在记录（还没有写入开始时间）")
+        elif started_epoch is None:
+            # 没有 last_start = 从来没有 track 起来过（比如只跑过 pause 建了库）。
+            # 以前 _epoch_of(None) 会返回 now，编造出一个假的"上次记录"开始时间。
+            _out("上次记录  还没有记录过（从未运行 track，或只执行过 pause/resume）")
         elif stopped_raw:
             stopped_epoch = _epoch_of(stopped_raw)
             if stopped_epoch < started_epoch:
@@ -841,7 +848,14 @@ def launcher_lines(home: Path, *, tray: bool = False) -> list[str]:
     package_dir = Path(package.__file__).resolve()
     log_dir = home / "logs"
     log_file = autostart_log(home)
-    lines = ["@echo off", "rem 由 timetrace 生成：开机自动开始记录。删除本文件即可取消。"]
+    # cmd.exe 默认按系统代码页（简中是 CP936）读 .cmd，脚本里只要出现中文路径
+    # （数据目录、源码目录）就会被解成乱码，mkdir / 日志重定向静默失败。
+    # 脚本本身以 UTF-8 写出，所以第一件事就是切到 UTF-8 代码页。
+    lines = [
+        "@echo off",
+        "chcp 65001 >nul",
+        "rem 由 timetrace 生成：开机自动开始记录。删除本文件即可取消。",
+    ]
     if "site-packages" not in str(package_dir):
         src = package_dir.parents[1]
         lines.append(f'set "PYTHONPATH={src};%PYTHONPATH%"')

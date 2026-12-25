@@ -20,6 +20,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--home", required=True)
     home = parser.parse_args(argv).home
     paths = Paths.resolve(home).ensure()
+    lock = InstanceLock(paths.lock)
     root = tk.Tk()
     root.title("timetrace 控制面板")
     root.geometry("360x210")
@@ -69,9 +70,7 @@ def main(argv: list[str] | None = None) -> None:
         root.after(300, wait_for_stop)
 
     def wait_for_stop() -> None:
-        holder = InstanceLock(paths.lock).holder()
-        alive = holder is not None and InstanceLock(paths.lock)._pid_alive(holder.pid)
-        if alive:
+        if lock.is_running():
             root.after(300, wait_for_stop)
         else:
             state.set("已停止")

@@ -168,6 +168,9 @@ class DailyRow:
     totals: dict[str, float] = field(default_factory=dict)
     by_app: dict[str, float] = field(default_factory=dict)
     switches: int = 0
+    # 不进排名的应用单独汇总（目前只有被排除的段）：用于「头号应用」，
+    # 而 by_app 仍是当天全部应用时间（时间照常入账，守恒不变）。
+    ranked_by_app: dict[str, float] | None = None
 
     @property
     def coverage(self) -> float:
@@ -188,9 +191,10 @@ class DailyRow:
 
     @property
     def top_app(self) -> tuple[str, float] | None:
-        if not self.by_app:
+        source = self.ranked_by_app if self.ranked_by_app is not None else self.by_app
+        if not source:
             return None
-        name, seconds = max(self.by_app.items(), key=lambda item: (item[1], item[0]))
+        name, seconds = max(source.items(), key=lambda item: (item[1], item[0]))
         return (name, seconds) if seconds > 0 else None
 
 
@@ -385,6 +389,10 @@ def resolve_bounds(rng: Range, segments: Segments, *, now: float) -> tuple[float
         start = now
     if rng.end is not None:
         end = rng.end
+    elif segments.segments:
+        # 末条采样通过 `interval` 覆盖到段尾：开区间的终点要算上这段，
+        # 否则 `--range all` 会丢掉最后一个采样间隔（以前用 last_ts + 1.0）。
+        end = segments.segments[-1].end
     elif segments.last_ts is not None:
         end = segments.last_ts + 1.0
     else:
@@ -423,10 +431,16 @@ def build_report(
     covered = sum(seconds for kind, seconds in totals.items() if kind != KIND_GAP)
 
     per_app = app_totals(accounted)
-    excluded_names: set[str] = set()
+    # 排除标记是按**段**打上的（--exclude 按进程名、tracker 自己按 PID）。
+    # 同一个 exe 可能既有被排除的段（tracker 的 python.exe）又有正常段（用户自己的
+    # python.exe）—— 以前只要任一被排除段就整列标 excluded，用户的时间跟着被移出排名。
+    included_app: dict[str, float] = {}
+    excluded_app: dict[str, float] = {}
     for segment in accounted:
-        if segment.kind == KIND_APP and segment.excluded:
-            excluded_names.add(segment.exe)
+        if segment.kind != KIND_APP:
+            continue
+        bucket = excluded_app if segment.excluded else included_app
+        bucket[segment.exe] = bucket.get(segment.exe, 0.0) + segment.duration
     # 占比一律以"区间总长"为分母：应用行与专用桶（空闲/未记录/锁屏/暂停）口径一致，
     # 所有行加起来正好等于 100%（账本守恒），而覆盖率只数其中"真的记到了"的那部分。
     apps = [
@@ -434,11 +448,20 @@ def build_report(
             exe=exe,
             seconds=seconds,
             share=(seconds / span) if span else 0.0,
-            excluded=exe in excluded_names,
+            excluded=False,
         )
-        for exe, seconds in per_app.items()
+        for exe, seconds in included_app.items()
     ]
-    apps.sort(key=lambda row: (-row.seconds, row.exe))
+    apps += [
+        AppRow(
+            exe=exe,
+            seconds=seconds,
+            share=(seconds / span) if span else 0.0,
+            excluded=True,
+        )
+        for exe, seconds in excluded_app.items()
+    ]
+    apps.sort(key=lambda row: (-row.seconds, row.exe, row.excluded))
     for kind, label in BUCKET_LABELS.items():
         seconds = totals.get(kind, 0.0)
         if seconds <= 0:
@@ -628,7 +651,7 @@ def _daily(
     昨天、一半记在今天 —— 与每小时直方图同一套口径。
     """
     rows: dict[date, DailyRow] = {
-        day: DailyRow(day=day, span=span) for day, span in split_by_local_day(start, end)
+        day: DailyRow(day=day, span=span, ranked_by_app={}) for day, span in split_by_local_day(start, end)
     }
     # 同 _hourly：缓存"当前这一天"的边界，绝大多数段整段落在里面，一次比较就够。
     cache_start = cache_end = -1.0
@@ -638,11 +661,15 @@ def _daily(
         row = rows.get(day)
         if row is None:
             # 段落在区间内但日历桶没建出来（理论上只有 0 长度区间），补上而不是丢账。
-            row = rows.setdefault(day, DailyRow(day=day, span=0.0))
+            row = rows.setdefault(day, DailyRow(day=day, span=0.0, ranked_by_app={}))
         row.covered += seconds
         row.totals[segment.kind] = row.totals.get(segment.kind, 0.0) + seconds
         if segment.kind == KIND_APP and segment.exe:
             row.by_app[segment.exe] = row.by_app.get(segment.exe, 0.0) + seconds
+            if not segment.excluded:
+                if row.ranked_by_app is None:
+                    row.ranked_by_app = {}
+                row.ranked_by_app[segment.exe] = row.ranked_by_app.get(segment.exe, 0.0) + seconds
 
     for segment in segments:
         # 跨午夜的段必须真的切开：23:50→00:05 的 15 分钟里，前 10 分钟属于昨天。
@@ -726,9 +753,8 @@ def render_console(data: ReportData) -> str:
     for block in data.focus:
         longest.setdefault(block.exe, block)
     excluded_rows = [row for row in data.apps if row.label == "" and row.excluded]
-    excluded_set = {row.exe for row in excluded_rows}
     for row in data.apps:
-        if row.exe in excluded_set and row.label == "":
+        if row.excluded and row.label == "":
             continue  # 被排除的进程不进排名表，稍后单独列（§9.8）
         block = longest.get(row.exe)
         block_text = f"{format_duration(block.seconds)}（{block.window()}）" if block else "—"

@@ -24,6 +24,12 @@ classifiers = [
 # 见 DEVELOPMENT.md §13 与 docs/adr/0001；scripts/verify_mvp.py 有一条断言这个列表保持为空。
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/IMUskyworld/timetrace"
+Repository = "https://github.com/IMUskyworld/timetrace"
+Issues = "https://github.com/IMUskyworld/timetrace/issues"
+Changelog = "https://github.com/IMUskyworld/timetrace/blob/main/CHANGELOG.md"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",

@@ -115,9 +115,11 @@ def test_open_区间从第一条采样算起():
     data = build_report(
         segments, rng=Range(None, None, "全部"), config=Config(interval=60.0), now=at("12:00")
     )
-    assert data.range_start == pytest.approx(at("09:00"))
-    assert data.range_end == pytest.approx(at("09:04") + 60)
-    assert data.coverage == pytest.approx(1.0)
+    assert data.range_start == pytest.approx(at("09:00"), abs=0.01)
+    # epoch 秒很大，pytest.approx 默认的相对容差会把 59 秒误差吞掉 —— 必须显式 abs。
+    assert data.range_end == pytest.approx(at("09:04") + 60, abs=0.01)
+    assert data.range_seconds == pytest.approx(300.0, abs=0.01)
+    assert data.coverage == pytest.approx(1.0, abs=1e-9)
 
 
 def test_没有采样时给出明确提示():
@@ -162,6 +164,18 @@ def test_暂停时间单独成桶():
     data = day_report(pauses=[Pause(start_ts=at("09:05"), end_ts=at("09:10"))])
     assert data.totals[KIND_PAUSED] == pytest.approx(300.0, abs=1)
     assert any(row.label == "（已暂停）" for row in data.apps)
+
+
+def test_跨区间起点的开放暂停仍然盖住区间():
+    """开放暂停从 08:00 一直持续到现在，09:00 开始的报告不能被算成应用时间。"""
+    samples = [sample(at("09:00") + index * 60, "code.exe") for index in range(5)]
+    config = Config(interval=60.0)
+    segments = build_segments(samples, config=config, pauses=[Pause(start_ts=at("08:00"), end_ts=None)])
+    data = build_report(
+        segments, rng=Range(at("09:00"), at("09:05"), "5 分钟"), config=config, now=at("10:00")
+    )
+    assert data.totals[KIND_APP] == pytest.approx(0.0, abs=0.01)
+    assert data.totals[KIND_PAUSED] == pytest.approx(300.0, abs=0.01)
 
 
 # ------------------------------------------------------------------ 三种输出同源
@@ -695,6 +709,44 @@ def test_json_里被排除的行带标志():
     rows = {item["exe"]: item for item in payload["apps"]}
     assert rows["noise.exe"]["excluded"] is True
     assert rows["code.exe"]["excluded"] is False
+
+
+def test_tracker_按_PID_排除不误伤同名的用户进程():
+    """§9.8：排除 tracker 要按 PID。用户自己的 python.exe 与 tracker 同名，
+    不能因为 tracker 被排除就把用户的 python 时间也一起移出排名。"""
+    samples = [sample(at("09:00") + index * 60, "python.exe", pid=1234) for index in range(5)]
+    samples += [sample(at("09:05") + index * 60, "python.exe", pid=999) for index in range(5)]
+    config = Config(interval=60.0, idle_threshold=300.0, focus_min=10.0)
+    segments = build_segments(samples, config=config, own_pids=(999,))
+    data = build_report(
+        segments, rng=Range(at("09:00"), at("09:10"), "10 分钟"), config=config, now=at("09:10")
+    )
+
+    ranked = [row for row in data.apps if not row.excluded and row.label == ""]
+    excluded = [row for row in data.apps if row.excluded and row.label == ""]
+    assert [(row.exe, round(row.seconds)) for row in ranked] == [("python.exe", 300)]
+    assert [(row.exe, round(row.seconds)) for row in excluded] == [("python.exe", 300)]
+    assert data.top_app is not None and data.top_app.exe == "python.exe"
+    assert data.top_app.seconds == pytest.approx(300.0, abs=0.01)
+    # 时间照常入账，守恒不破
+    assert data.totals[KIND_APP] == pytest.approx(600.0, abs=0.01)
+    assert sum(row.seconds for row in data.apps if row.label == "") == pytest.approx(600.0, abs=0.01)
+    # 每日「头号应用」同样不能把 tracker 的时间算进用户头上
+    assert data.daily[0].by_app["python.exe"] == pytest.approx(600.0, abs=0.01)
+    assert data.daily[0].top_app == ("python.exe", pytest.approx(300.0, abs=0.01))
+
+    console = render_console(data)
+    ranking = console.split("被排除的进程")[0]
+    assert "python.exe" in ranking
+    assert "5m" in ranking
+    html = render_html(data)
+    app_section = html.split("被排除的进程")[0].split("应用排行")[-1]
+    assert "python.exe" in app_section
+    payload = json.loads(render_json(data))
+    assert {(row["exe"], row["excluded"]) for row in payload["apps"] if row["label"] == ""} == {
+        ("python.exe", False),
+        ("python.exe", True),
+    }
 
 
 def test_没有排除项时不出现那一节():
