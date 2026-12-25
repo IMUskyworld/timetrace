@@ -31,6 +31,14 @@ from timetrace.errors import (
     TimetraceError,
     UsageError,
 )
+from timetrace.i18n import (
+    DEFAULT_LANGUAGE,
+    LANG_ENV,
+    get_language,
+    normalize_language,
+    set_language,
+    tr,
+)
 from timetrace.paths import Paths
 from timetrace.report import ReportData, build_report, render_console, render_json
 from timetrace.sampler import MAX_CONSECUTIVE_WRITE_FAILURES, Sampler, make_provider
@@ -60,104 +68,207 @@ PROGRAM = "timetrace"
 # ------------------------------------------------------------------ 参数
 
 
+def _argv_option(argv: list[str], flag: str) -> str | None:
+    for index, item in enumerate(argv):
+        if item == flag and index + 1 < len(argv):
+            return argv[index + 1]
+        if item.startswith(flag + "="):
+            return item.split("=", 1)[1]
+    return None
+
+
+def _config_language(path: Path, *, strict: bool) -> str | None:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    value = raw.get("language")
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        if strict:
+            raise UsageError(tr("config.json 里的 language 应该是字符串（zh 或 en）"))
+        return None
+    language = normalize_language(value)
+    if not language:
+        if strict:
+            raise UsageError(
+                tr("language 只能是 zh 或 en（收到 {value!r}）", value=value),
+                hint=tr('在 config.json 里写 "language": "en"，或用 --lang en / TIMETRACE_LANG=en'),
+            )
+        return None
+    return language
+
+
+def _env_language(*, strict: bool) -> str | None:
+    raw = os.environ.get(LANG_ENV)
+    if raw is None or not raw.strip():
+        return None
+    language = normalize_language(raw)
+    if not language:
+        if strict:
+            raise UsageError(
+                tr("${env} 只能是 zh 或 en（收到 {value!r}）", env=LANG_ENV, value=raw),
+                hint=tr("写成 zh 或 en"),
+            )
+        return None
+    return language
+
+
+def _resolve_language(
+    args: argparse.Namespace | None, paths: Paths | None = None, *, strict: bool = True
+) -> str:
+    """语言优先级：--lang > TIMETRACE_LANG > config.json > 内置默认（zh）。"""
+    explicit = getattr(args, "lang", None) if args is not None else None
+    if explicit:
+        language = normalize_language(explicit)
+        if language:
+            return language
+    language = _env_language(strict=strict)
+    if language:
+        return language
+    if paths is None:
+        paths = Paths.resolve(getattr(args, "home", None) if args is not None else None)
+    hint = _config_language(paths.config, strict=strict)
+    return hint or DEFAULT_LANGUAGE
+
+
+def _early_activate_language(argv: list[str]) -> None:
+    """在 argparse 生成 help 之前就切好语言（--help 本身也要双语）。"""
+    raw_lang = _argv_option(argv, "--lang")
+    if raw_lang:
+        language = normalize_language(raw_lang)
+        if language:
+            set_language(language)
+            return
+    env_language = _env_language(strict=False)
+    if env_language:
+        set_language(env_language)
+        return
+    home = _argv_option(argv, "--home")
+    hint = _config_language(Paths.resolve(home).config, strict=False)
+    set_language(hint or DEFAULT_LANGUAGE)
+
+
+def _activate_language(args: argparse.Namespace | None, paths: Paths | None = None) -> str:
+    language = _resolve_language(args, paths)
+    set_language(language)
+    return language
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=PROGRAM,
-        description="本机屏幕时间账本：本地优先、永不联网、只报账不打分。",
-        epilog="退出码：0 正常 · 1 运行时错误 · 2 用法错误 · 3 已有实例在跑 · 130 被中断",
+        description=tr("本机屏幕时间账本：本地优先、永不联网、只报账不打分。"),
+        epilog=tr("退出码：0 正常 · 1 运行时错误 · 2 用法错误 · 3 已有实例在跑 · 130 被中断"),
     )
     parser.add_argument("--version", action="version", version=f"{PROGRAM} {__version__}")
-    sub = parser.add_subparsers(dest="command", metavar="命令")
+    parser.add_argument(
+        "--lang",
+        choices=("zh", "en"),
+        default=argparse.SUPPRESS,
+        help=tr("界面语言：zh（中文）或 en（English）"),
+    )
+    sub = parser.add_subparsers(dest="command", metavar=tr("命令"))
 
-    track = sub.add_parser("track", help="常驻采样（前台窗口 + 空闲时间）")
+    track = sub.add_parser("track", help=tr("常驻采样（前台窗口 + 空闲时间）"))
     _home(track)
-    track.add_argument("--interval", type=float, default=None, help="采样间隔秒（默认 5）")
-    track.add_argument("--idle-threshold", type=float, default=None, help="空闲判定阈值秒（默认 300）")
-    track.add_argument("--focus-min", type=float, default=None, help="专注块最小分钟（默认 10）")
-    track.add_argument("--no-titles", action="store_true", help="不记录窗口标题，只记进程名")
-    track.add_argument("--exclude", default=None, help="不计入排名的进程，逗号分隔")
-    track.add_argument("--force", action="store_true", help="无视已有实例强行接管（会重复计数）")
-    track.add_argument("--once", action="store_true", help="只采一次就退出（自检用）")
-    track.add_argument("--max-samples", type=int, default=None, help="采够 N 条就退出（验收用）")
-    track.add_argument("--quiet", action="store_true", help="不逐条打印采样")
+    track.add_argument("--interval", type=float, default=None, help=tr("采样间隔秒（默认 5）"))
+    track.add_argument("--idle-threshold", type=float, default=None, help=tr("空闲判定阈值秒（默认 300）"))
+    track.add_argument("--focus-min", type=float, default=None, help=tr("专注块最小分钟（默认 10）"))
+    track.add_argument("--no-titles", action="store_true", help=tr("不记录窗口标题，只记进程名"))
+    track.add_argument("--exclude", default=None, help=tr("不计入排名的进程，逗号分隔"))
+    track.add_argument("--force", action="store_true", help=tr("无视已有实例强行接管（会重复计数）"))
+    track.add_argument("--once", action="store_true", help=tr("只采一次就退出（自检用）"))
+    track.add_argument("--max-samples", type=int, default=None, help=tr("采够 N 条就退出（验收用）"))
+    track.add_argument("--quiet", action="store_true", help=tr("不逐条打印采样"))
     track.add_argument(
         "--log",
         action="store_true",
-        help="把出错与生命周期写进 <home>/logs/track.log（配置里 log:true 同效）",
+        help=tr("把出错与生命周期写进 <home>/logs/track.log（配置里 log:true 同效）"),
     )
     track.add_argument(
         "--tray",
         action="store_true",
-        help="挂一个系统托盘图标（可选；起不来就继续用控制台记录，绝不影响采样）",
+        help=tr("挂一个系统托盘图标（可选；起不来就继续用控制台记录，绝不影响采样）"),
     )
 
-    pause = sub.add_parser("pause", help="暂停记录（开会/演示/隐私时刻）")
+    pause = sub.add_parser("pause", help=tr("暂停记录（开会/演示/隐私时刻）"))
     _home(pause)
-    pause.add_argument("--note", default="", help="备注，会显示在报告里")
+    pause.add_argument("--note", default="", help=tr("备注，会显示在报告里"))
 
-    resume = sub.add_parser("resume", help="恢复记录")
+    resume = sub.add_parser("resume", help=tr("恢复记录"))
     _home(resume)
 
-    status = sub.add_parser("status", help="现在在记吗、数据在哪、今天记了多少")
+    status = sub.add_parser("status", help=tr("现在在记吗、数据在哪、今天记了多少"))
     _home(status)
 
-    report = sub.add_parser("report", help="出报告（console / HTML / JSON）")
+    report = sub.add_parser("report", help=tr("出报告（console / HTML / JSON）"))
     _home(report)
     report.add_argument(
         "--range", dest="range_spec", default="today", help="today|yesterday|week|month|all|YYYY-MM-DD|A..B"
     )
-    report.add_argument("--html", action="store_true", help="写单文件 HTML 报告")
-    report.add_argument("--out", default=None, help="HTML 输出路径（默认 <home>/report.html）")
-    report.add_argument("--json", action="store_true", help="stdout 只输出 JSON")
-    report.add_argument("--titles", action="store_true", help="按窗口标题细分")
-    report.add_argument("--top", type=int, default=15, help="console 里最多列几个应用")
-    report.add_argument("--idle-threshold", type=float, default=None, help="覆盖录制时的空闲阈值")
-    report.add_argument("--focus-min", type=float, default=None, help="覆盖专注块阈值（分钟）")
+    report.add_argument("--html", action="store_true", help=tr("写单文件 HTML 报告"))
+    report.add_argument("--out", default=None, help=tr("HTML 输出路径（默认 <home>/report.html）"))
+    report.add_argument("--json", action="store_true", help=tr("stdout 只输出 JSON"))
+    report.add_argument("--titles", action="store_true", help=tr("按窗口标题细分"))
+    report.add_argument("--top", type=int, default=15, help=tr("console 里最多列几个应用"))
+    report.add_argument("--idle-threshold", type=float, default=None, help=tr("覆盖录制时的空闲阈值"))
+    report.add_argument("--focus-min", type=float, default=None, help=tr("覆盖专注块阈值（分钟）"))
 
-    purge = sub.add_parser("purge", help="真删数据（DELETE + VACUUM）")
+    purge = sub.add_parser("purge", help=tr("真删数据（DELETE + VACUUM）"))
     _home(purge)
-    purge.add_argument("--range", dest="range_spec", default=None, help="删这个区间")
-    purge.add_argument("--all", action="store_true", help="删掉全部")
-    purge.add_argument("--yes", action="store_true", help="不确认直接删（脚本里用）")
+    purge.add_argument("--range", dest="range_spec", default=None, help=tr("删这个区间"))
+    purge.add_argument("--all", action="store_true", help=tr("删掉全部"))
+    purge.add_argument("--yes", action="store_true", help=tr("不确认直接删（脚本里用）"))
 
-    export = sub.add_parser("export", help="导出采样（json / csv）")
+    export = sub.add_parser("export", help=tr("导出采样（json / csv）"))
     _home(export)
     export.add_argument("--range", dest="range_spec", default="all")
     export.add_argument("--format", dest="fmt", choices=("json", "csv"), default="json")
-    export.add_argument("--out", default=None, help="输出文件（默认 stdout）")
-    export.add_argument("--no-titles", action="store_true", help="导出时去掉窗口标题")
+    export.add_argument("--out", default=None, help=tr("输出文件（默认 stdout）"))
+    export.add_argument("--no-titles", action="store_true", help=tr("导出时去掉窗口标题"))
     export.add_argument(
         "--pauses-out",
         default=None,
-        help="另存一份暂停区间 CSV（JSON 已内含，CSV 格式才需要）",
+        help=tr("另存一份暂停区间 CSV（JSON 已内含，CSV 格式才需要）"),
     )
 
-    autostart = sub.add_parser("autostart", help="开机自启（只写当前用户的启动目录）")
+    autostart = sub.add_parser("autostart", help=tr("开机自启（只写当前用户的启动目录）"))
     _home(autostart)
     group = autostart.add_mutually_exclusive_group(required=True)
     group.add_argument("--enable", action="store_true")
     group.add_argument("--disable", action="store_true")
     group.add_argument("--show", action="store_true")
     autostart.add_argument(
-        "--tray", action="store_true", help="生成的启动脚本带上 --tray（开机就挂托盘图标）"
+        "--tray", action="store_true", help=tr("生成的启动脚本带上 --tray（开机就挂托盘图标）")
     )
 
-    version = sub.add_parser("version", help="打印版本号（与 --version 同义）")
+    version = sub.add_parser("version", help=tr("打印版本号（与 --version 同义）"))
     # 也收 --home：其余九个子命令全都收，唯独它不收的话，
     # `for c in ...; timetrace $c --home $DIR` 这种统一调用会在 version 上炸。
     _home(version)
 
-    doctor = sub.add_parser("doctor", help="自检：能不能采样、DB 可写、锁、开销")
+    doctor = sub.add_parser("doctor", help=tr("自检：能不能采样、DB 可写、锁、开销"))
     _home(doctor)
     doctor.add_argument(
-        "--range", dest="range_spec", default=None, help="顺带体检某个区间的记录质量（如 today）"
+        "--range", dest="range_spec", default=None, help=tr("顺带体检某个区间的记录质量（如 today）")
     )
 
     return parser
 
 
 def _home(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--home", default=None, help="数据目录（默认 %%LOCALAPPDATA%%\\timetrace）")
+    parser.add_argument("--home", default=None, help=tr("数据目录（默认 %%LOCALAPPDATA%%\\timetrace）"))
+    # 所有子命令都接受 --lang（与 --home 同样的调用习惯）；SUPPRESS 让没写时不覆盖顶层值。
+    parser.add_argument(
+        "--lang",
+        choices=("zh", "en"),
+        default=argparse.SUPPRESS,
+        help=tr("界面语言：zh（中文）或 en（English）"),
+    )
 
 
 # ------------------------------------------------------------------ 入口
@@ -186,8 +297,11 @@ def _install_signal_handlers() -> None:
 def main(argv: list[str] | None = None) -> int:
     _prepare_console()
     _install_signal_handlers()
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    _early_activate_language(raw_argv)
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
+    _activate_language(args)
     bare = args.command is None  # §4：不带参数 = status + 一行提示
     command = args.command or "status"
     handlers = {
@@ -206,7 +320,12 @@ def main(argv: list[str] | None = None) -> int:
         code = handlers[command](args)
         if bare:
             _out("")
-            _out(f"用 `{PROGRAM} --help` 看全部命令，`{PROGRAM} report --range today` 看今天的账。")
+            _out(
+                tr(
+                    "用 `{program} --help` 看全部命令，`{program} report --range today` 看今天的账。",
+                    program=PROGRAM,
+                )
+            )
         return code
     except TimetraceError as error:
         # 退出码由错误类自己声明（`errors.EXIT_*` 是唯一的合同）。
@@ -215,7 +334,7 @@ def main(argv: list[str] | None = None) -> int:
         _fail(error)
         return error.exit_code
     except KeyboardInterrupt:
-        print("\n已中断。", file=sys.stderr)
+        print(f"\n{tr('已中断。')}", file=sys.stderr)
         return EXIT_INTERRUPTED
 
 
@@ -251,6 +370,7 @@ def _paths(args: argparse.Namespace) -> Paths:
 
 
 def _effective_config(args: argparse.Namespace, paths: Paths) -> Config:
+    _activate_language(args, paths)
     config, warnings = load_config(paths.config)
     # §14 的优先级是 命令行 > 环境变量 > config.json > 内置默认：
     # 文件读完先叠环境变量，再叠命令行 —— 少一层都会让 doctor 念出错的来源。
@@ -264,8 +384,10 @@ def _effective_config(args: argparse.Namespace, paths: Paths) -> Config:
         exclude=_split_exclude(getattr(args, "exclude", None)) or None,
         titles=False if getattr(args, "no_titles", False) else None,
         log=True if getattr(args, "log", False) else None,
+        language=getattr(args, "lang", None),
     )
     config.validate()
+    set_language(config.language)
     return config
 
 
@@ -303,7 +425,10 @@ def _config_for_report(store: Store, args: argparse.Namespace, paths: Paths) -> 
 
 def _open_store(paths: Paths, *, create: bool = True) -> Store:
     if not create and not paths.db.exists():
-        raise StoreError(f"还没有数据：{paths.db} 不存在", hint="先跑 `timetrace track` 记录一点时间")
+        raise StoreError(
+            tr("还没有数据：{path} 不存在", path=paths.db),
+            hint=tr("先跑 `timetrace track` 记录一点时间"),
+        )
     store = Store(paths.db)
     return store.initialize() if create else store.open()
 
@@ -312,18 +437,20 @@ def _lock_state(paths: Paths) -> str:
     lock = InstanceLock(paths.lock)
     holder = lock.holder()
     if holder is None:
-        return "空闲（没有实例在跑）"
+        return tr("空闲（没有实例在跑）")
     alive = lock.is_running()
-    return f"{holder.describe()}，{'在跑' if alive else '已退出（陈旧锁，下次启动会自动接管）'}"
+    state = tr("在跑") if alive else tr("已退出（陈旧锁，下次启动会自动接管）")
+    return tr("{holder}，{state}", holder=holder.describe(), state=state)
 
 
 # ------------------------------------------------------------------ track
 
 
 def cmd_track(args: argparse.Namespace) -> int:
+    _activate_language(args)
     supported, reason = winapi.platform_supported()
     if not supported:
-        raise PlatformError(reason, hint="这个 MVP 只做 Windows：前台窗口信息来自 Win32")
+        raise PlatformError(reason, hint=tr("这个 MVP 只做 Windows：前台窗口信息来自 Win32"))
     paths = _paths(args).ensure()
     config = _effective_config(args, paths)
     store = _open_store(paths)
@@ -351,12 +478,18 @@ def cmd_track(args: argparse.Namespace) -> int:
         limit = 1 if args.once else args.max_samples
         stop_requested = threading.Event()
         tray = _start_tray(args, paths, config, stop_requested, tracker_log) if args.tray else None
-        _out(f"开始记录（每隔 {config.interval:g}s 一次，空闲阈值 {config.idle_threshold:g}s）")
-        _out(f"数据目录 {paths.home}；Ctrl+C 停止")
+        _out(
+            tr(
+                "开始记录（每隔 {interval:g}s 一次，空闲阈值 {idle:g}s）",
+                interval=config.interval,
+                idle=config.idle_threshold,
+            )
+        )
+        _out(tr("数据目录 {home}；Ctrl+C 停止", home=paths.home))
         if config.log:
-            _out(f"日志     {paths.log_file}")
+            _out(tr("日志     {path}", path=paths.log_file))
         if tray is not None:
-            _out("托盘     已挂上（右键可暂停/看报告/退出）")
+            _out(tr("托盘     已挂上（右键可暂停/看报告/退出）"))
         summary = sampler.run(
             max_samples=limit,
             should_stop=lambda: stop_requested.is_set() or paths.stop_request.exists(),
@@ -366,23 +499,29 @@ def cmd_track(args: argparse.Namespace) -> int:
         store.meta_set(META_LAST_STOP, epoch_to_iso(summary.stopped_at))
         _out(summary.describe())
         tracker_log.close(
-            f"=== track 结束 · {summary.describe()} ==="
+            tr("=== track 结束 · {summary} ===", summary=summary.describe())
             if summary.stopped_by != "write-error"
-            else f"!!! track 因写入失败停止 · {summary.describe()} ==="
+            else tr("!!! track 因写入失败停止 · {summary} ===", summary=summary.describe())
         )
         if summary.stopped_by == "write-error":
             # 不是"记了一半"，是"根本没记进去"：给非零退出码，别让脚本以为一切正常。
             raise StoreError(
-                f"连续 {MAX_CONSECUTIVE_WRITE_FAILURES} 次写入失败，已停止记录",
-                hint="检查磁盘剩余空间与数据库是否被占用；之前写进去的数据没有被动过",
+                tr("连续 {count} 次写入失败，已停止记录", count=MAX_CONSECUTIVE_WRITE_FAILURES),
+                hint=tr("检查磁盘剩余空间与数据库是否被占用；之前写进去的数据没有被动过"),
             )
         return EXIT_OK
     except KeyboardInterrupt:
         store.meta_set(META_LAST_STOP, epoch_to_iso(now_epoch()))
         if tray is not None:
             tray.stop()
-        tracker_log.close("=== track 结束（Ctrl+C） ===")
-        print(f"\n{'已停止（Ctrl+C）'}：数据都在 {paths.db}，随时 `{PROGRAM} report` 看结果。")
+        tracker_log.close(tr("=== track 结束（Ctrl+C） ==="))
+        print(
+            tr(
+                "\n已停止（Ctrl+C）：数据都在 {path}，随时 `{program} report` 看结果。",
+                path=paths.db,
+                program=PROGRAM,
+            )
+        )
         return EXIT_INTERRUPTED
     finally:
         paths.stop_request.unlink(missing_ok=True)
@@ -448,7 +587,13 @@ class _TrackLog:
                 old.unlink(missing_ok=True)
                 self.path.rename(old)
             self._handle = self.path.open("a", encoding="utf-8", newline="\n")
-            self.write(f"=== track 启动（pid {os.getpid()}）· {reason} ===")
+            self.write(
+                tr(
+                    "=== track 启动（pid {pid}）· {reason} ===",
+                    pid=os.getpid(),
+                    reason=reason,
+                )
+            )
         except OSError:
             self._handle = None
 
@@ -487,7 +632,7 @@ def _start_tray(
     绝不碰主循环手里那个连接。
     """
     # 延迟 import：托盘是可选能力，不该让它的加载失败拖垮整个 CLI。
-    from timetrace.tray import TrayActions, TrayIcon, TrayUnavailable
+    from timetrace.tray import TrayActions, TrayIcon, TrayUnavailable, tray_tip
 
     def log(message: str) -> None:
         tracker_log.write(f"[tray] {message}")
@@ -501,27 +646,34 @@ def _start_tray(
         target = paths.report
         _write_html_report(target, data)
         os.startfile(str(target))
-        log(f"打开了报告 {target}")
+        log(tr("打开了报告 {target}", target=target))
 
     def toggle_pause(paused: bool) -> str:
         pause_store = _open_store(paths)
         try:
             if paused:
-                opened = pause_store.open_pause(now_epoch(), note="从托盘暂停")
-                return f"已暂停（{format_local(opened.start_ts, '%H:%M:%S')} 起）"
+                opened = pause_store.open_pause(now_epoch(), note=tr("从托盘暂停"))
+                return tr("已暂停（{since} 起）", since=format_local(opened.start_ts, "%H:%M:%S"))
             closed = pause_store.close_pause(now_epoch())
             if closed is None:
-                return "本来就没有在暂停"
-            return f"已恢复（暂停 {format_local(closed.start_ts, '%H:%M:%S')} 起）"
+                return tr("本来就没有在暂停")
+            return tr("已恢复（暂停 {since} 起）", since=format_local(closed.start_ts, "%H:%M:%S"))
         finally:
             pause_store.close()
 
     def quit_tracking() -> None:
         stop_requested.set()
-        log("收到托盘的退出指令，正在停止采样")
+        log(tr("收到托盘的退出指令，正在停止采样"))
 
     def open_control() -> None:
-        command = [sys.executable, "--control", "--home", str(paths.home)]
+        command = [
+            sys.executable,
+            "--control",
+            "--home",
+            str(paths.home),
+            "--lang",
+            get_language(),
+        ]
         subprocess.Popen(
             command,
             stdin=subprocess.DEVNULL,
@@ -529,7 +681,7 @@ def _start_tray(
             stderr=subprocess.DEVNULL,
         )
 
-    tip = f"timetrace · 正在记录（每 {config.interval:g}s）"
+    tip = tray_tip(config.interval)
     tray = TrayIcon(
         tip=tip,
         actions=TrayActions(
@@ -543,8 +695,8 @@ def _start_tray(
     try:
         tray.start()
     except TrayUnavailable as cause:
-        log(f"托盘没挂上：{cause}（继续用控制台记录）")
-        _out(f"! 托盘没挂上（{cause}），继续用控制台记录")
+        log(tr("托盘没挂上：{cause}（继续用控制台记录）", cause=cause))
+        _out(tr("! 托盘没挂上（{cause}），继续用控制台记录", cause=cause))
         return None
     return tray
 
@@ -553,29 +705,37 @@ def _start_tray(
 
 
 def cmd_pause(args: argparse.Namespace) -> int:
+    _activate_language(args)
     paths = _paths(args).ensure()
     store = _open_store(paths)
     try:
         pause = store.open_pause(now_epoch(), args.note)
-        note = f"（{pause.note}）" if pause.note else ""
-        _out(f"已暂停记录{note}：从 {format_local(pause.start_ts, '%Y-%m-%d %H:%M:%S')} 起不再记录窗口。")
-        _out(f"恢复：{PROGRAM} resume")
+        note = tr("（{note}）", note=pause.note) if pause.note else ""
+        _out(
+            tr(
+                "已暂停记录{note}：从 {since} 起不再记录窗口。",
+                note=note,
+                since=format_local(pause.start_ts, "%Y-%m-%d %H:%M:%S"),
+            )
+        )
+        _out(tr("恢复：{program} resume", program=PROGRAM))
         return EXIT_OK
     finally:
         store.close()
 
 
 def cmd_resume(args: argparse.Namespace) -> int:
+    _activate_language(args)
     paths = _paths(args).ensure()
     store = _open_store(paths)
     try:
         closed = store.close_pause(now_epoch())
         if closed is None:
-            _out("本来就没有在暂停。")
+            _out(tr("本来就没有在暂停。"))
             return EXIT_OK
         start = format_local(closed.start_ts, "%H:%M:%S")
         end = format_local(closed.end_ts or now_epoch(), "%H:%M:%S")
-        _out(f"已恢复记录（暂停区间 {start}–{end} 在报告里显示为「已暂停」）。")
+        _out(tr("已恢复记录（暂停区间 {start}–{end} 在报告里显示为「已暂停」）。", start=start, end=end))
         return EXIT_OK
     finally:
         store.close()
@@ -589,12 +749,19 @@ def _tracker_is_running(paths: Paths) -> bool:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
+    _activate_language(args)
     paths = _paths(args)
     _out(f"{PROGRAM} {__version__}")
-    _out(f"数据目录 {paths.home}（{'存在' if paths.home.exists() else '还不存在'}）")
-    _out(f"锁       {_lock_state(paths)}")
+    _out(
+        tr(
+            "数据目录 {home}（{state}）",
+            home=paths.home,
+            state=tr("存在") if paths.home.exists() else tr("还不存在"),
+        )
+    )
+    _out(tr("锁       {state}", state=_lock_state(paths)))
     if not paths.db.exists():
-        _out("数据库   还没有。先跑 `timetrace track`。")
+        _out(tr("数据库   还没有。先跑 `timetrace track`。"))
         return EXIT_OK
     store = Store(paths.db).open()
     try:
@@ -602,9 +769,16 @@ def cmd_status(args: argparse.Namespace) -> int:
         first = format_local(stats["first_ts"]) if stats["first_ts"] else "—"
         last = format_local(stats["last_ts"]) if stats["last_ts"] else "—"
         size_kb = stats["size_bytes"] / 1024
-        _out(f"数据库   {stats['path']}")
-        _out(f"         采样 {stats['samples']} 条，{size_kb:.1f} KB，schema v{stats['schema_version']}")
-        _out(f"         范围 {first} → {last}")
+        _out(tr("数据库   {path}", path=stats["path"]))
+        _out(
+            tr(
+                "         采样 {samples} 条，{size} KB，schema v{version}",
+                samples=stats["samples"],
+                size=f"{size_kb:.1f}",
+                version=stats["schema_version"],
+            )
+        )
+        _out(tr("         范围 {first} → {last}", first=first, last=last))
         # 这两个 meta 属于**不同的一次运行**：last_start 在本次 track 起来时就写了，
         # last_stop 还留着上一次的收尾时间。正在跑的时候把它们拼成"A → B"会得到
         # "18:31 → 18:28"这种结束早于开始的胡话 —— 所以先分清在不在跑。
@@ -613,24 +787,45 @@ def cmd_status(args: argparse.Namespace) -> int:
         stopped_raw = store.meta_get(META_LAST_STOP)
         if _tracker_is_running(paths):
             if started_epoch is not None:
-                _out(f"正在记录  从 {format_local(started_epoch)} 起（本进程还没写过 last_stop）")
+                _out(
+                    tr(
+                        "正在记录  从 {since} 起（本进程还没写过 last_stop）",
+                        since=format_local(started_epoch),
+                    )
+                )
             else:
-                _out("正在记录（还没有写入开始时间）")
+                _out(tr("正在记录（还没有写入开始时间）"))
         elif started_epoch is None:
             # 没有 last_start = 从来没有 track 起来过（比如只跑过 pause 建了库）。
             # 以前 _epoch_of(None) 会返回 now，编造出一个假的"上次记录"开始时间。
-            _out("上次记录  还没有记录过（从未运行 track，或只执行过 pause/resume）")
+            _out(tr("上次记录  还没有记录过（从未运行 track，或只执行过 pause/resume）"))
         elif stopped_raw:
             stopped_epoch = _epoch_of(stopped_raw)
             if stopped_epoch < started_epoch:
                 # 上次是被杀掉的（没来得及写 last_stop），别给出倒过来的时间对。
-                _out(f"上次记录  {format_local(started_epoch)} 起，结束时间未知（进程没正常收尾）")
+                _out(
+                    tr(
+                        "上次记录  {since} 起，结束时间未知（进程没正常收尾）",
+                        since=format_local(started_epoch),
+                    )
+                )
             else:
-                _out(f"上次记录  {format_local(started_epoch)} → {format_local(stopped_epoch)}")
+                _out(
+                    tr(
+                        "上次记录  {since} → {stopped}",
+                        since=format_local(started_epoch),
+                        stopped=format_local(stopped_epoch),
+                    )
+                )
         else:
-            _out(f"上次记录  {format_local(started_epoch)} 起，没有结束时间（可能被杀掉过）")
+            _out(
+                tr(
+                    "上次记录  {since} 起，没有结束时间（可能被杀掉过）",
+                    since=format_local(started_epoch),
+                )
+            )
         pause = store.active_pause(now_epoch())
-        _out(f"暂停状态 {'正在暂停中' if pause else '未暂停'}")
+        _out(tr("暂停状态 {state}", state=tr("正在暂停中") if pause else tr("未暂停")))
         _out("")
         _out(render_console(_today_report(store, paths)))
         return EXIT_OK
@@ -655,6 +850,8 @@ def _report_for(store: Store, paths: Paths, rng: Range, config: Config, *, inclu
         excluded=config.exclude,
     )
     reference = now_epoch()
+    # 报告语言跟当前界面走（status 用的是录制时的配置，但界面语言是现在的选择）。
+    config = replace(config, language=get_language())
     return build_report(segments, rng=rng, config=config, now=reference, include_titles=include_titles)
 
 
@@ -681,6 +878,7 @@ def _write_html_report(target: Path, data: ReportData) -> None:
 
 
 def cmd_report(args: argparse.Namespace) -> int:
+    _activate_language(args)
     paths = _paths(args)
     store = _open_store(paths, create=False)
     try:
@@ -693,7 +891,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         if args.html:
             target = Path(args.out) if args.out else paths.report
             _write_html_report(target, data)
-            _out(f"HTML 报告：{target}（单文件，可直接发给别人看）")
+            _out(tr("HTML 报告：{target}（单文件，可直接发给别人看）", target=target))
         console_data = data
         if args.top and len(data.apps) > args.top:
             # 只截断 console 的列表：HTML/JSON 要保持完整
@@ -714,27 +912,40 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 
 def cmd_purge(args: argparse.Namespace) -> int:
+    _activate_language(args)
     if not args.all and not args.range_spec:
-        raise UsageError("要说清删什么", hint="用 --all 或 --range today|2026-09-01..2026-09-10")
+        raise UsageError(tr("要说清删什么"), hint=tr("用 --all 或 --range today|2026-09-01..2026-09-10"))
     paths = _paths(args)
     store = _open_store(paths, create=False)
     try:
-        rng = parse_range(args.range_spec) if not args.all else Range(None, None, "全部")
+        rng = parse_range(args.range_spec) if not args.all else Range(None, None, tr("全部"))
         if not args.yes:
             if not sys.stdin.isatty():
                 raise UsageError(
-                    "非交互环境下 purge 必须显式 --yes",
-                    hint="这是故意的：删数据不能靠默认值",
+                    tr("非交互环境下 purge 必须显式 --yes"),
+                    hint=tr("这是故意的：删数据不能靠默认值"),
                 )
             preview = store.count_samples() if args.all else _count_in_range(store, rng)
-            print(f"将永久删除 {preview} 条采样（{describe_range(rng)}），没有备份。")
-            answer = input("确认请输入 yes：").strip().lower()
+            print(
+                tr(
+                    "将永久删除 {count} 条采样（{range}），没有备份。",
+                    count=preview,
+                    range=describe_range(rng),
+                )
+            )
+            answer = input(tr("确认请输入 yes：")).strip().lower()
             if answer != "yes":
-                _out("已取消，什么都没删。")
+                _out(tr("已取消，什么都没删。"))
                 return EXIT_OK
         removed = store.purge_all() if args.all else store.purge(rng.start, rng.end)
-        pause_note = f"、{removed['pauses']} 段暂停" if removed.get("pauses") else ""
-        _out(f"已删除 {removed['samples']} 条采样{pause_note}（VACUUM 完成，空间已归还）。")
+        pause_note = tr("、{count} 段暂停", count=removed["pauses"]) if removed.get("pauses") else ""
+        _out(
+            tr(
+                "已删除 {samples} 条采样{pause_note}（VACUUM 完成，空间已归还）。",
+                samples=removed["samples"],
+                pause_note=pause_note,
+            )
+        )
         return EXIT_OK
     finally:
         store.close()
@@ -745,6 +956,7 @@ def _count_in_range(store: Store, rng: Range) -> int:
 
 
 def cmd_export(args: argparse.Namespace) -> int:
+    _activate_language(args)
     paths = _paths(args)
     store = _open_store(paths, create=False)
     try:
@@ -782,20 +994,29 @@ def cmd_export(args: argparse.Namespace) -> int:
         text = buffer.getvalue()
         if args.out:
             Path(args.out).write_text(text, encoding="utf-8", newline="\n")
-            pause_note = f"、暂停区间 {len(pauses)} 段" if args.fmt == "json" else ""
+            pause_note = tr("、暂停区间 {count} 段", count=len(pauses)) if args.fmt == "json" else ""
+            titles_state = tr("已去掉") if args.no_titles else tr("包含在内")
             _out(
-                f"已导出 {len(rows)} 行到 {args.out}"
-                f"（标题{'已去掉' if args.no_titles else '包含在内'}{pause_note}）"
+                tr(
+                    "已导出 {count} 行到 {path}（标题{titles}{pause_note}）",
+                    count=len(rows),
+                    path=args.out,
+                    titles=titles_state,
+                    pause_note=pause_note,
+                )
             )
         else:
             print(text)
         if args.pauses_out:
             _write_pauses_csv(args.pauses_out, pauses)
-            _out(f"已导出 {len(pauses)} 段暂停区间到 {args.pauses_out}")
+            _out(tr("已导出 {count} 段暂停区间到 {path}", count=len(pauses), path=args.pauses_out))
         elif args.fmt == "csv" and pauses:
             _out(
-                f"! CSV 里只有 {len(pauses)} 段暂停的采样心跳（备注在 note 列），"
-                "精确起止会随 purge 一起消失 —— 要完整保留请用 --pauses-out 或 --format json"
+                tr(
+                    "! CSV 里只有 {count} 段暂停的采样心跳（备注在 note 列），"
+                    "精确起止会随 purge 一起消失 —— 要完整保留请用 --pauses-out 或 --format json",
+                    count=len(pauses),
+                )
             )
         return EXIT_OK
     finally:
@@ -820,7 +1041,9 @@ def startup_dir() -> Path:
         appdata = os.environ.get("APPDATA")
         base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
         return base / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
-    raise PlatformError("autostart 目前只实现了 Windows", hint="Linux 可以自己写一个 systemd --user 单元")
+    raise PlatformError(
+        tr("autostart 目前只实现了 Windows"), hint=tr("Linux 可以自己写一个 systemd --user 单元")
+    )
 
 
 def autostart_log(home: Path) -> Path:
@@ -837,7 +1060,7 @@ def last_autostart_launch(home: Path) -> str | None:
     return next((line for line in reversed(lines) if line), None)
 
 
-def launcher_lines(home: Path, *, tray: bool = False) -> list[str]:
+def launcher_lines(home: Path, *, tray: bool = False, language: str | None = None) -> list[str]:
     """生成启动脚本内容：只写当前用户的启动目录，不动注册表、不需要管理员。
 
     启动前先往 `logs/autostart.log` 追加一行：开机自启最常见的失败方式是**静默地什么都没做**，
@@ -854,7 +1077,10 @@ def launcher_lines(home: Path, *, tray: bool = False) -> list[str]:
     lines = [
         "@echo off",
         "chcp 65001 >nul",
-        "rem 由 timetrace 生成：开机自动开始记录。删除本文件即可取消。",
+        tr(
+            "rem 由 timetrace 生成：开机自动开始记录。删除本文件即可取消。",
+            lang=language,
+        ),
     ]
     if "site-packages" not in str(package_dir):
         src = package_dir.parents[1]
@@ -863,55 +1089,80 @@ def launcher_lines(home: Path, *, tray: bool = False) -> list[str]:
     lines.append(f'>> "{log_file}" echo %date% %time% autostart launched')
     # 自启的 tracker 没有控制台可看，日志是唯一能回答"它到底怎么了"的地方 —— 一律打开。
     tray_flag = " --tray" if tray else ""
-    lines.append(
-        f'start "timetrace" /min "{sys.executable}" -m timetrace track --log{tray_flag} --home "{home}"'
+    lang_flag = f" --lang {language}" if language in ("zh", "en") and language != "zh" else ""
+    start_line = (
+        f'start "timetrace" /min "{sys.executable}" -m timetrace track '
+        f'--log{tray_flag} --home "{home}"{lang_flag}'
     )
+    lines.append(start_line)
     return lines
 
 
 def cmd_autostart(args: argparse.Namespace) -> int:
+    language = _activate_language(args)
     paths = _paths(args).ensure()
     directory = startup_dir()
     target = directory / AUTOSTART_NAME
     if args.show:
-        _out(f"启动目录 {directory}")
-        _out(f"文件     {target}（{'存在' if target.exists() else '不存在'}）")
+        _out(tr("启动目录 {directory}", directory=directory))
+        _out(
+            tr(
+                "文件     {target}（{state}）",
+                target=target,
+                state=tr("存在") if target.exists() else tr("不存在"),
+            )
+        )
         if target.exists():
-            _out("内容：")
+            _out(tr("内容："))
             for line in target.read_text(encoding="utf-8").splitlines():
                 _out(f"  {line}")
         launch = last_autostart_launch(paths.home)
-        _out(f"上次自启 {launch or '还没有记录（要么没开机自启过，要么还没写日志）'}")
+        _out(
+            tr(
+                "上次自启 {launch}",
+                launch=launch or tr("还没有记录（要么没开机自启过，要么还没写日志）"),
+            )
+        )
         return EXIT_OK
     if args.disable:
         if not target.exists():
-            _out("自启本来就没有配置。")
+            _out(tr("自启本来就没有配置。"))
             return EXIT_OK
         target.unlink()
-        _out(f"已删除 {target}（下次开机不会再自动记录）。")
+        _out(tr("已删除 {target}（下次开机不会再自动记录）。", target=target))
         return EXIT_OK
     directory.mkdir(parents=True, exist_ok=True)
-    lines = launcher_lines(paths.home, tray=args.tray)
+    lines = launcher_lines(paths.home, tray=args.tray, language=language)
     target.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
-    _out(f"已启用开机自启：{target}")
+    _out(tr("已启用开机自启：{target}", target=target))
     for line in lines:
         _out(f"  {line}")
     if args.tray:
-        _out("托盘     开机后会挂上一个图标（右键可暂停/看报告/退出）")
-    _out(f"启动日志 {autostart_log(paths.home)}（每次开机拉起都会追加一行，下次开机后用 --show 验证）")
-    _out("查看：autostart --show；取消：autostart --disable")
+        _out(tr("托盘     开机后会挂上一个图标（右键可暂停/看报告/退出）"))
+    _out(
+        tr(
+            "启动日志 {path}（每次开机拉起都会追加一行，下次开机后用 --show 验证）",
+            path=autostart_log(paths.home),
+        )
+    )
+    _out(tr("查看：autostart --show；取消：autostart --disable"))
     return EXIT_OK
 
 
 # ------------------------------------------------------------------ doctor
 
 
+def _sources_text(sources: tuple[str, ...]) -> str:
+    return tr("、").join(tr(source) for source in sources)
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
+    _activate_language(args)
     paths = _paths(args)
     checks: list[tuple[str, str, str]] = []  # (级别, 项目, 说明)
 
     supported, reason = winapi.platform_supported()
-    checks.append(("ok" if supported else "fail", "平台", "Windows" if supported else reason))
+    checks.append(("ok" if supported else "fail", tr("平台"), tr("Windows") if supported else reason))
 
     if supported:
         probe = Sampler(provider=make_provider(), sink=_NullSink(), config=Config())
@@ -922,36 +1173,62 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 probe.sample_once()
             per_ms = (time.perf_counter() - started) * 1000 / 20
             checks.append(
-                ("ok", "前台窗口", f"{warm.exe or '（无窗口）'} · {warm.title[:40] or '（无标题）'}")
+                (
+                    "ok",
+                    tr("前台窗口"),
+                    f"{warm.exe or tr('（无窗口）')} · {warm.title[:40] or tr('（无标题）')}",
+                )
             )
-            checks.append(("ok", "空闲秒数", f"{warm.idle_s:.1f}s"))
+            checks.append(("ok", tr("空闲秒数"), f"{warm.idle_s:.1f}s"))
             level = "ok" if per_ms < 5 else "warn"
-            checks.append((level, "采样开销", f"平均 {per_ms:.2f}ms/次（目标 < 2ms，警戒线 5ms）"))
+            checks.append(
+                (
+                    level,
+                    tr("采样开销"),
+                    tr("平均 {per_ms:.2f}ms/次（目标 < 2ms，警戒线 5ms）", per_ms=per_ms),
+                )
+            )
         except TimetraceError as error:
-            checks.append(("fail", "前台窗口", error.message))
+            checks.append(("fail", tr("前台窗口"), error.message))
 
     config = _effective_config(args, paths)
-    checks.append(("ok", "采样间隔", f"{config.interval:g}s（来源：{'、'.join(config.sources)}）"))
-    checks.append(("ok", "空闲阈值", f"{config.idle_threshold:g}s"))
-    checks.append(("ok", "记录标题", "是" if config.titles else "否（--no-titles）"))
     checks.append(
         (
             "ok",
-            "排除进程",
-            ", ".join(config.exclude) if config.exclude else "无",
+            tr("采样间隔"),
+            tr(
+                "{value}s（来源：{sources}）",
+                value=f"{config.interval:g}",
+                sources=_sources_text(config.sources),
+            ),
+        )
+    )
+    checks.append(("ok", tr("空闲阈值"), f"{config.idle_threshold:g}s"))
+    checks.append(("ok", tr("记录标题"), tr("是") if config.titles else tr("否（--no-titles）")))
+    checks.append(
+        (
+            "ok",
+            tr("排除进程"),
+            ", ".join(config.exclude) if config.exclude else tr("无"),
         )
     )
     # 目标与规则是"写在 config.json 里、跑起来才知道读没读到"的东西 ——
     # doctor 的职责就是回答"为什么没按我写的来"，所以这两行必须打出来。
     if config.goals:
         rendered = ", ".join(f"{exe} {hours:g}h" for exe, hours in config.goals)
-        checks.append(("ok", "目标", rendered))
+        checks.append(("ok", tr("目标"), rendered))
     else:
-        checks.append(("ok", "目标", "未配置（报告里不出现目标区）"))
+        checks.append(("ok", tr("目标"), tr("未配置（报告里不出现目标区）")))
     if config.max_stretch_minutes > 0:
-        checks.append(("ok", "规则提醒", f"连续没离开 ≥ {config.max_stretch_minutes:g} 分钟"))
+        checks.append(
+            (
+                "ok",
+                tr("规则提醒"),
+                tr("连续没离开 ≥ {minutes} 分钟", minutes=f"{config.max_stretch_minutes:g}"),
+            )
+        )
     else:
-        checks.append(("ok", "规则提醒", "未配置（报告里不出现提醒区）"))
+        checks.append(("ok", tr("规则提醒"), tr("未配置（报告里不出现提醒区）")))
 
     if paths.db.exists():
         try:
@@ -961,42 +1238,58 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 checks.append(
                     (
                         "ok",
-                        "数据库",
-                        f"{stats['samples']} 条 · {stats['size_bytes'] / 1024:.1f} KB · {paths.db}",
+                        tr("数据库"),
+                        tr(
+                            "{samples} 条 · {size} KB · {path}",
+                            samples=stats["samples"],
+                            size=f"{stats['size_bytes'] / 1024:.1f}",
+                            path=paths.db,
+                        ),
                     )
                 )
             finally:
                 store.close()
         except StoreError as error:
-            checks.append(("fail", "数据库", error.message))
+            checks.append(("fail", tr("数据库"), error.message))
     else:
-        checks.append(("warn", "数据库", f"还没有：{paths.db}"))
+        checks.append(("warn", tr("数据库"), tr("还没有：{path}", path=paths.db)))
 
     holder = InstanceLock(paths.lock).holder()
     alive = holder is not None and (winapi.pid_alive(holder.pid) if sys.platform == "win32" else True)
-    checks.append(("ok" if not alive else "warn", "实例锁", _lock_state(paths)))
+    checks.append(("ok" if not alive else "warn", tr("实例锁"), _lock_state(paths)))
 
     if supported:
         target = startup_dir() / AUTOSTART_NAME
         launch = last_autostart_launch(paths.home)
         if target.exists():
-            detail = f"已配置（{target}）"
-            detail += f"；上次拉起 {launch}" if launch else "；还没有拉起记录（重启一次即可验证）"
-            checks.append(("ok", "开机自启", detail))
+            detail = tr("已配置（{target}）", target=target)
+            detail += (
+                tr("；上次拉起 {launch}", launch=launch)
+                if launch
+                else tr("；还没有拉起记录（重启一次即可验证）")
+            )
+            checks.append(("ok", tr("开机自启"), detail))
         else:
-            checks.append(("warn", "开机自启", f"未配置（{target}）"))
+            checks.append(("warn", tr("开机自启"), tr("未配置（{target}）", target=target)))
 
     if args.range_spec:
         _append_range_health(checks, paths, args.range_spec, config)
 
-    _out(f"{PROGRAM} doctor · 数据目录 {paths.home}")
+    _out(tr("{program} doctor · 数据目录 {home}", program=PROGRAM, home=paths.home))
     for level, name, detail in checks:
         mark = {"ok": "√", "warn": "!", "fail": "x"}[level]
         _out(f"  {mark} {name:<10} {detail}")
     failed = sum(1 for level, _, _ in checks if level == "fail")
     warned = sum(1 for level, _, _ in checks if level == "warn")
     _out("")
-    _out(f"{len(checks) - failed - warned} 项正常，{warned} 项需注意，{failed} 项失败")
+    _out(
+        tr(
+            "{ok} 项正常，{warned} 项需注意，{failed} 项失败",
+            ok=len(checks) - failed - warned,
+            warned=warned,
+            failed=failed,
+        )
+    )
     return EXIT_RUNTIME if failed else EXIT_OK
 
 
@@ -1007,7 +1300,7 @@ def _append_range_health(checks: list[tuple[str, str, str]], paths: Paths, spec:
     一条命令同时给出覆盖率、最大采样间隔与异常采样数。
     """
     if not paths.db.exists():
-        checks.append(("warn", "区间体检", "还没有数据库，先跑 timetrace track"))
+        checks.append(("warn", tr("区间体检"), tr("还没有数据库，先跑 timetrace track")))
         return
     try:
         rng = parse_range(spec)
@@ -1025,21 +1318,33 @@ def _append_range_health(checks: list[tuple[str, str, str]], paths: Paths, spec:
         finally:
             store.close()
     except TimetraceError as error:
-        checks.append(("fail", "区间体检", error.message))
+        checks.append(("fail", tr("区间体检"), error.message))
         return
     if not samples:
-        checks.append(("warn", rng.label, "区间内没有采样：tracker 那时可能没在跑"))
+        checks.append(("warn", rng.label, tr("区间内没有采样：tracker 那时可能没在跑")))
         return
     coverage_level = "ok" if data.coverage >= 0.5 else "warn"
     checks.append(
-        (coverage_level, f"{rng.label}覆盖率", f"{format_percent(data.coverage)}（{len(samples)} 条采样）")
+        (
+            coverage_level,
+            tr("{label}覆盖率", label=rng.label),
+            tr(
+                "{coverage}（{samples} 条采样）",
+                coverage=format_percent(data.coverage),
+                samples=len(samples),
+            ),
+        )
     )
     max_interval = data.quality["max_interval"]
     checks.append(
         (
             "ok" if max_interval <= config.gap_limit else "warn",
-            f"{rng.label}最大间隔",
-            f"{format_duration(max_interval)}（超过 {format_duration(config.gap_limit)} 算断档）",
+            tr("{label}最大间隔", label=rng.label),
+            tr(
+                "{duration}（超过 {limit} 算断档）",
+                duration=format_duration(max_interval),
+                limit=format_duration(config.gap_limit),
+            ),
         )
     )
     errors = int(data.quality["errors"])
@@ -1047,8 +1352,13 @@ def _append_range_health(checks: list[tuple[str, str, str]], paths: Paths, spec:
     checks.append(
         (
             "ok" if errors + discarded == 0 else "warn",
-            f"{rng.label}异常采样",
-            f"{errors + discarded} 条（拿不到窗口 {errors}、时间倒退 {discarded}）",
+            tr("{label}异常采样", label=rng.label),
+            tr(
+                "{count} 条（拿不到窗口 {errors}、时间倒退 {discarded}）",
+                count=errors + discarded,
+                errors=errors,
+                discarded=discarded,
+            ),
         )
     )
 

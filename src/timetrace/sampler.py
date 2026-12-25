@@ -16,6 +16,7 @@ from typing import Protocol
 from timetrace import winapi
 from timetrace.config import Config
 from timetrace.domain import SAMPLE_ACTIVE, SAMPLE_ERROR, SAMPLE_PAUSED, Pause, Sample
+from timetrace.i18n import tr
 from timetrace.winapi import WindowInfo
 
 MAX_TITLE = 512
@@ -89,11 +90,20 @@ class RunSummary:
         return max(0.0, self.stopped_at - self.started_at)
 
     def describe(self) -> str:
-        write_note = f"、写入失败 {self.write_errors} 条" if self.write_errors else ""
-        stop_note = "" if self.stopped_by in {"limit", "signal"} else f"，因 {self.stopped_by} 停止"
-        return (
-            f"写入 {self.samples} 条采样（异常 {self.errors}、暂停 {self.paused}{write_note}），"
-            f"单次采样 P-max {self.max_sample_ms:.1f}ms，用时 {self.duration:.0f}s{stop_note}"
+        write_note = tr("、写入失败 {count} 条", count=self.write_errors) if self.write_errors else ""
+        stop_note = (
+            "" if self.stopped_by in {"limit", "signal"} else tr("，因 {reason} 停止", reason=self.stopped_by)
+        )
+        return tr(
+            "写入 {samples} 条采样（异常 {errors}、暂停 {paused}{write_note}），"
+            "单次采样 P-max {max_ms:.1f}ms，用时 {duration:.0f}s{stop_note}",
+            samples=self.samples,
+            errors=self.errors,
+            paused=self.paused,
+            write_note=write_note,
+            max_ms=self.max_sample_ms,
+            duration=self.duration,
+            stop_note=stop_note,
         )
 
 
@@ -200,7 +210,7 @@ class Sampler:
                     summary.paused += 1
                 elif sample.kind == SAMPLE_ERROR:
                     summary.errors += 1
-                    self._emit_error(f"采样失败：{sample.note}")
+                    self._emit_error(tr("采样失败：{note}", note=sample.note))
                 summary.max_sample_ms = max(summary.max_sample_ms, self._last_ms)
                 self._emit(sample)
 
@@ -226,8 +236,12 @@ class Sampler:
 
     def _emit_write_failure(self, consecutive: int, cause: Exception) -> None:
         self._emit_error(
-            f"写入失败（连续 {consecutive}/{MAX_CONSECUTIVE_WRITE_FAILURES} 次）："
-            f"{type(cause).__name__}: {cause}"
+            tr(
+                "写入失败（连续 {consecutive}/{maximum} 次）：{error}",
+                consecutive=consecutive,
+                maximum=MAX_CONSECUTIVE_WRITE_FAILURES,
+                error=f"{type(cause).__name__}: {cause}",
+            )
         )
 
     def _emit_error(self, message: str) -> None:
@@ -240,11 +254,11 @@ class Sampler:
         if self._on_event is None:
             return
         if sample.kind == SAMPLE_ERROR:
-            self._on_event(f"采样失败：{sample.note}")
+            self._on_event(tr("采样失败：{note}", note=sample.note))
         elif sample.kind == SAMPLE_PAUSED:
             return  # 暂停期间不刷屏
         else:
-            self._on_event(f"{sample.exe or '（无窗口）'}  {sample.title}"[:160])
+            self._on_event(f"{sample.exe or tr('（无窗口）')}  {sample.title}"[:160])
 
 
 def make_provider() -> WindowProvider:

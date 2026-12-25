@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from timetrace.errors import PlatformError
+from timetrace.i18n import tr
 
 # 菜单/窗口常量（windows.h 的值，写死以免引入第三方包）
 WM_APP = 0x8000
@@ -57,6 +58,16 @@ MENU_LABELS = {
     CMD_RESUME: "恢复记录",
     CMD_QUIT: "退出记录",
 }
+
+
+def menu_labels(language: str | None = None) -> dict[int, str]:
+    """按当前（或指定）语言返回托盘菜单文案。每次弹菜单时现取，语言变化即时生效。"""
+    return {command: tr(label, lang=language) for command, label in MENU_LABELS.items()}
+
+
+def tray_tip(interval: float, language: str | None = None) -> str:
+    """图标悬停提示。"""
+    return tr("timetrace · 正在记录（每 {interval:g}s）", lang=language, interval=interval)
 
 
 class TrayUnavailable(RuntimeError):
@@ -130,12 +141,12 @@ class _POINT(ctypes.Structure):
 def _last_error(what: str) -> OSError:
     """把 GetLastError 转成带说明的异常 —— 直接 `raise get_last_error()` 是 raise 一个 int。"""
     code = ctypes.get_last_error()
-    return OSError(code, f"{what} 失败（GetLastError={code}）")
+    return OSError(code, tr("{what} 失败（GetLastError={code}）", what=what, code=code))
 
 
 def platform_supported() -> tuple[bool, str]:
     if sys.platform != "win32":
-        return False, f"托盘目前只支持 Windows（当前平台 {sys.platform}）"
+        return False, tr("托盘目前只支持 Windows（当前平台 {platform}）", platform=sys.platform)
     return True, ""
 
 
@@ -166,12 +177,12 @@ class TrayIcon:
         """起线程建图标；5 秒内没成就抛 `TrayUnavailable`。"""
         supported, reason = platform_supported()
         if not supported:
-            raise PlatformError(reason, hint="去掉 --tray 就能用")
+            raise PlatformError(reason, hint=tr("去掉 --tray 就能用"))
         self._thread = threading.Thread(target=self._run, name="timetrace-tray", daemon=True)
         self._thread.start()
         if not self._ready.wait(timeout):
             self.stop()
-            raise TrayUnavailable(f"{timeout:g}s 内托盘没就绪")
+            raise TrayUnavailable(tr("{timeout:g}s 内托盘没就绪", timeout=timeout))
         if self._failure:
             message = self._failure
             self.stop()
@@ -193,7 +204,7 @@ class TrayIcon:
             self._post_quit()
         thread.join(timeout=5.0)
         if thread.is_alive():
-            self.actions.log("托盘线程没能在 5s 内退出（图标可能残留，下次 start 会重挂）")
+            self.actions.log(tr("托盘线程没能在 5s 内退出（图标可能残留，下次 start 会重挂）"))
 
     def set_tip(self, tip: str) -> None:
         """改图标悬停文字。改不了就算了，托盘是旁证不是主产物。"""
@@ -267,7 +278,7 @@ class TrayIcon:
         def wndproc(hwnd, msg, wparam, lparam):
             if msg == WM_TRAY:
                 if lparam in (WM_RBUTTONUP, WM_CONTEXTMENU, WM_LBUTTONUP, WM_LBUTTONDBLCLK):
-                    holder.actions.log(f"托盘点击事件 0x{lparam:04X}，打开控制窗口")
+                    holder.actions.log(tr("托盘点击事件 0x{lparam:04X}，打开控制窗口", lparam=int(lparam)))
                     if holder.actions.open_control is not None:
                         holder._open_control()
                     else:
@@ -324,7 +335,7 @@ class TrayIcon:
         self._icon, self._nid = icon, nid
         if not shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid)):
             raise _last_error("Shell_NotifyIconW(NIM_ADD)")
-        self.actions.log(f"托盘已挂上：{self.tip}")
+        self.actions.log(tr("托盘已挂上：{tip}", tip=self.tip))
 
     def _message_loop(self) -> None:
         user32 = self._user32
@@ -367,10 +378,11 @@ class TrayIcon:
         if not menu:
             return
         try:
+            labels = menu_labels()
             for command in (CMD_REPORT, CMD_PAUSE, CMD_RESUME):
-                user32.AppendMenuW(menu, MF_STRING, command, MENU_LABELS[command])
+                user32.AppendMenuW(menu, MF_STRING, command, labels[command])
             user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
-            user32.AppendMenuW(menu, MF_STRING, CMD_QUIT, MENU_LABELS[CMD_QUIT])
+            user32.AppendMenuW(menu, MF_STRING, CMD_QUIT, labels[CMD_QUIT])
             # TrackPopupMenu 不会自己把点击转成 WM_COMMAND 之外还要处理"点外面关掉"，
             # 用 TPM_RETURNCMD 让它直接把命令 ID 返给我们，少一层分发。
             user32.SetForegroundWindow(hwnd)
@@ -389,7 +401,7 @@ class TrayIcon:
             assert self.actions.open_control is not None
             self.actions.open_control()
         except Exception as cause:
-            self.actions.log(f"控制窗口启动失败：{type(cause).__name__}: {cause}")
+            self.actions.log(tr("控制窗口启动失败：{error}", error=f"{type(cause).__name__}: {cause}"))
 
     def _run_command(self, command: int) -> None:
         try:
@@ -403,7 +415,13 @@ class TrayIcon:
                 self.actions.quit()
                 self._post_quit()
         except Exception as cause:
-            self.actions.log(f"托盘命令 {command} 失败：{type(cause).__name__}: {cause}")
+            self.actions.log(
+                tr(
+                    "托盘命令 {command} 失败：{error}",
+                    command=command,
+                    error=f"{type(cause).__name__}: {cause}",
+                )
+            )
 
     def _post_quit(self) -> None:
         if self._quit_posted:
@@ -421,9 +439,11 @@ class TrayIcon:
                 self._shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(self._nid))
             if self._hwnd and self._user32 is not None:
                 self._user32.DestroyWindow(self._hwnd)
-            self.actions.log("托盘已移除")
+            self.actions.log(tr("托盘已移除"))
         except Exception as cause:
-            self.actions.log(f"托盘清理失败（图标可能残留）：{type(cause).__name__}: {cause}")
+            self.actions.log(
+                tr("托盘清理失败（图标可能残留）：{error}", error=f"{type(cause).__name__}: {cause}")
+            )
         finally:
             self._hwnd = None
             self._nid = None

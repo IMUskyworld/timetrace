@@ -13,6 +13,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from timetrace.errors import UsageError
+from timetrace.i18n import DEFAULT_LANGUAGE, LANG_ENV, normalize_language, tr
 
 MIN_INTERVAL = 1.0
 MIN_IDLE_THRESHOLD = 30.0
@@ -46,6 +47,8 @@ class Config:
     # 连续"没离开"多久就提醒一次（分钟）。0 = 关掉 —— 规则跟目标一样，不配就不出现，
     # 免得工具自己替用户决定什么算"太久"。
     max_stretch_minutes: float = 0.0
+    # 界面语言：zh（默认中文）/ en（English）。
+    language: str = DEFAULT_LANGUAGE
     sources: tuple[str, ...] = field(default=(), compare=False)
 
     @property
@@ -57,26 +60,40 @@ class Config:
         return dict(self.goals)
 
     def validate(self) -> None:
+        language = self.language if normalize_language(self.language) else None
+
+        def t(source: str, **kwargs: object) -> str:
+            return tr(source, lang=language, **kwargs)
+
         if self.interval < MIN_INTERVAL:
-            raise UsageError(f"采样间隔不能小于 {MIN_INTERVAL:g} 秒", hint="--interval 5 是常用值")
+            raise UsageError(
+                t("采样间隔不能小于 {minimum} 秒", minimum=f"{MIN_INTERVAL:g}"),
+                hint=t("--interval 5 是常用值"),
+            )
         if self.idle_threshold < MIN_IDLE_THRESHOLD:
             raise UsageError(
-                f"空闲阈值不能小于 {MIN_IDLE_THRESHOLD:g} 秒",
-                hint="阈值太小会把'停下来思考'也当成离开",
+                t("空闲阈值不能小于 {minimum} 秒", minimum=f"{MIN_IDLE_THRESHOLD:g}"),
+                hint=t("阈值太小会把'停下来思考'也当成离开"),
             )
         if self.focus_min <= 0:
-            raise UsageError("专注块最小长度必须是正数")
+            raise UsageError(t("专注块最小长度必须是正数"))
         for exe, hours in self.goals:
             if not exe:
-                raise UsageError("goals 里的进程名不能为空", hint='形如 {"code.exe": 20}')
+                raise UsageError(t("goals 里的进程名不能为空"), hint=t('形如 {"code.exe": 20}'))
             if hours <= 0:
                 raise UsageError(
-                    f"goals[{exe!r}] 必须是正数小时",
-                    hint="写 20 表示这个区间想在该应用上花 20 小时",
+                    t("goals[{exe!r}] 必须是正数小时", exe=exe),
+                    hint=t("写 20 表示这个区间想在该应用上花 20 小时"),
                 )
         if self.max_stretch_minutes < 0:
             raise UsageError(
-                "max_stretch_minutes 不能是负数", hint="写 90 表示连续 90 分钟没离开就提醒；0 关闭"
+                t("max_stretch_minutes 不能是负数"),
+                hint=t("写 90 表示连续 90 分钟没离开就提醒；0 关闭"),
+            )
+        if not normalize_language(self.language):
+            raise UsageError(
+                tr("language 只能是 zh 或 en（收到 {value!r}）", value=self.language),
+                hint=tr('在 config.json 里写 "language": "en"，或用 --lang en / TIMETRACE_LANG=en'),
             )
 
     def merged(self, **overrides: object) -> Config:
@@ -96,21 +113,22 @@ class Config:
             "log": self.log,
             "goals": dict(self.goals),
             "max_stretch_minutes": self.max_stretch_minutes,
+            "language": self.language,
         }
 
 
 def _number(data: Mapping[str, object], key: str, default: float) -> float:
     raw = data.get(key, default)
     if isinstance(raw, bool):  # bool 是 int 的子类，但它显然不是我们想要的
-        raise UsageError(f"config.json 里的 {key} 应该是数字，不是 true/false")
+        raise UsageError(tr("config.json 里的 {key} 应该是数字，不是 true/false", key=key))
     if isinstance(raw, (int, float)):
         return float(raw)
     if isinstance(raw, str):
         try:
             return float(raw)
         except ValueError as cause:
-            raise UsageError(f"config.json 里的 {key} 不是数字：{raw!r}") from cause
-    raise UsageError(f"config.json 里的 {key} 应该是数字")
+            raise UsageError(tr("config.json 里的 {key} 不是数字：{raw!r}", key=key, raw=raw)) from cause
+    raise UsageError(tr("config.json 里的 {key} 应该是数字", key=key))
 
 
 def _goals(data: Mapping[str, object], key: str = "goals") -> tuple[tuple[str, float], ...]:
@@ -122,18 +140,22 @@ def _goals(data: Mapping[str, object], key: str = "goals") -> tuple[tuple[str, f
     if raw in (None, ()):
         return ()
     if not isinstance(raw, Mapping):
-        raise UsageError(f'config.json 里的 {key} 应该是对象，形如 {{"code.exe": 20}}')
+        raise UsageError(
+            tr('config.json 里的 {key} 应该是对象，形如 {{"code.exe": 20}}', key=key),
+        )
     out: list[tuple[str, float]] = []
     for name, hours in raw.items():
         label = str(name).strip().lower()
         if not label:
-            raise UsageError(f"{key} 里的进程名不能为空")
+            raise UsageError(tr("{key} 里的进程名不能为空", key=key))
         if isinstance(hours, bool) or not isinstance(hours, (int, float, str)):
-            raise UsageError(f"{key}[{name!r}] 应该是数字（小时）")
+            raise UsageError(tr("{key}[{name!r}] 应该是数字（小时）", key=key, name=name))
         try:
             value = float(hours)
         except (TypeError, ValueError) as cause:
-            raise UsageError(f"{key}[{name!r}] 不是数字：{hours!r}") from cause
+            raise UsageError(
+                tr("{key}[{name!r}] 不是数字：{hours!r}", key=key, name=name, hours=hours)
+            ) from cause
         out.append((label, value))
     return tuple(sorted(out))
 
@@ -142,7 +164,7 @@ def _flag(data: Mapping[str, object], key: str, default: bool) -> bool:
     raw = data.get(key, default)
     if isinstance(raw, bool):
         return raw
-    raise UsageError(f"config.json 里的 {key} 应该是 true 或 false")
+    raise UsageError(tr("config.json 里的 {key} 应该是 true 或 false", key=key))
 
 
 def _names(data: Mapping[str, object], key: str, default: tuple[str, ...]) -> tuple[str, ...]:
@@ -151,14 +173,27 @@ def _names(data: Mapping[str, object], key: str, default: tuple[str, ...]) -> tu
         return (raw.strip().lower(),) if raw.strip() else ()
     if isinstance(raw, (list, tuple)):
         return tuple(str(item).strip().lower() for item in raw if str(item).strip())
-    raise UsageError(f"config.json 里的 {key} 应该是字符串数组（或单个字符串）")
+    raise UsageError(tr("config.json 里的 {key} 应该是字符串数组（或单个字符串）", key=key))
+
+
+def _language(data: Mapping[str, object], default: str) -> str:
+    raw = data.get("language", default)
+    if not isinstance(raw, str):
+        raise UsageError(tr("config.json 里的 language 应该是字符串（zh 或 en）"))
+    language = normalize_language(raw)
+    if not language:
+        raise UsageError(
+            tr("language 只能是 zh 或 en（收到 {value!r}）", value=raw),
+            hint=tr('在 config.json 里写 "language": "en"，或用 --lang en / TIMETRACE_LANG=en'),
+        )
+    return language
 
 
 def from_dict(data: Mapping[str, object], *, source: str) -> tuple[Config, list[str]]:
     """从字典构造配置；不认识的键只警告，不炸 —— 手写文件很容易多写一行。"""
     base = Config()
     known = set(base.to_dict())
-    warnings = [f"config.json 里不认识的键：{key}" for key in data if key not in known]
+    warnings = [tr("config.json 里不认识的键：{key}", key=key) for key in data if key not in known]
     config = Config(
         interval=_number(data, "interval", base.interval),
         idle_threshold=_number(data, "idle_threshold", base.idle_threshold),
@@ -169,6 +204,7 @@ def from_dict(data: Mapping[str, object], *, source: str) -> tuple[Config, list[
         log=_flag(data, "log", base.log),
         goals=_goals(data),
         max_stretch_minutes=_number(data, "max_stretch_minutes", base.max_stretch_minutes),
+        language=_language(data, base.language),
         sources=(source,),
     )
     return config, warnings
@@ -178,7 +214,9 @@ def _env_float(raw: str, key: str) -> float:
     try:
         return float(raw.strip())
     except ValueError as cause:
-        raise UsageError(f"${ENV_PREFIX}{key.upper()} 不是数字：{raw!r}") from cause
+        raise UsageError(
+            tr("${prefix}{key} 不是数字：{raw!r}", prefix=ENV_PREFIX, key=key.upper(), raw=raw)
+        ) from cause
 
 
 def _env_bool(raw: str, key: str) -> bool:
@@ -187,7 +225,14 @@ def _env_bool(raw: str, key: str) -> bool:
         return True
     if text in ("0", "false", "no", "off"):
         return False
-    raise UsageError(f"${ENV_PREFIX}{key.upper()} 应该是 true/false（或 1/0），收到 {raw!r}")
+    raise UsageError(
+        tr(
+            "${prefix}{key} 应该是 true/false（或 1/0），收到 {raw!r}",
+            prefix=ENV_PREFIX,
+            key=key.upper(),
+            raw=raw,
+        )
+    )
 
 
 def _env_tuple(raw: str, key: str) -> tuple[str, ...]:
@@ -217,6 +262,16 @@ def from_env(base: Config, environ: Mapping[str, str] | None = None) -> tuple[Co
         if raw is not None:
             overrides[key] = _env_tuple(raw, key)
             touched.append(key)
+    raw_lang = env.get(LANG_ENV)
+    if raw_lang is not None and raw_lang.strip():
+        language = normalize_language(raw_lang)
+        if not language:
+            raise UsageError(
+                tr("${env} 只能是 zh 或 en（收到 {value!r}）", env=LANG_ENV, value=raw_lang),
+                hint=tr("写成 zh 或 en"),
+            )
+        overrides["language"] = language
+        touched.append("language")
     if not touched:
         return base, []
     return replace(base, **overrides, sources=(*base.sources, "环境变量")), []
@@ -229,8 +284,11 @@ def load_config(path: Path | None) -> tuple[Config, list[str]]:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as cause:
-        raise UsageError(f"读不了 {path}：{cause}", hint="修好它，或删掉它用默认值") from cause
+        raise UsageError(
+            tr("读不了 {path}：{cause}", path=path, cause=cause),
+            hint=tr("修好它，或删掉它用默认值"),
+        ) from cause
     if not isinstance(raw, dict):
-        raise UsageError(f"{path} 的顶层必须是一个对象")
+        raise UsageError(tr("{path} 的顶层必须是一个对象", path=path))
     config, warnings = from_dict(raw, source=str(path))
     return replace(config, sources=("内置默认", str(path))), warnings

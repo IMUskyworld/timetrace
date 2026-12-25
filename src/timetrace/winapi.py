@@ -19,6 +19,7 @@ from ctypes import wintypes
 from dataclasses import dataclass
 
 from timetrace.errors import PlatformError
+from timetrace.i18n import tr
 
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 TICK_MASK = 0xFFFFFFFF
@@ -48,7 +49,7 @@ def tick_delta(now_tick: int, then_tick: int) -> int:
 def platform_supported() -> tuple[bool, str]:
     """返回 (能不能用, 原因)。doctor 与 CLI 用它决定是报错还是继续。"""
     if sys.platform != "win32":
-        return False, f"前台窗口采样目前只支持 Windows（当前平台 {sys.platform}）"
+        return False, tr("前台窗口采样目前只支持 Windows（当前平台 {platform}）", platform=sys.platform)
     return True, ""
 
 
@@ -61,7 +62,7 @@ class _Libs:
     def __init__(self) -> None:
         supported, reason = platform_supported()
         if not supported:
-            raise PlatformError(reason, hint="macOS/Linux 后端在 M3（DEVELOPMENT.md §17）")
+            raise PlatformError(reason, hint=tr("macOS/Linux 后端在 M3（DEVELOPMENT.md §17）"))
         self.user32 = ctypes.WinDLL("user32", use_last_error=True)
         self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         self._configure()

@@ -19,6 +19,7 @@ from typing import TypedDict
 
 from timetrace.domain import Pause, Sample
 from timetrace.errors import LockBusy, StoreError
+from timetrace.i18n import tr
 from timetrace.timeutil import epoch_to_iso, iso_to_epoch, now_epoch
 
 SCHEMA_VERSION = 2
@@ -91,7 +92,7 @@ class Store:
         try:
             connection = sqlite3.connect(self.path, timeout=10.0, isolation_level=None)
         except sqlite3.Error as cause:
-            raise StoreError(f"打不开数据库 {self.path}：{cause}") from cause
+            raise StoreError(tr("打不开数据库 {path}：{cause}", path=self.path, cause=cause)) from cause
         connection.row_factory = sqlite3.Row
         for pragma in ("PRAGMA journal_mode=WAL", "PRAGMA synchronous=NORMAL", "PRAGMA busy_timeout=5000"):
             try:
@@ -99,8 +100,8 @@ class Store:
             except sqlite3.DatabaseError as cause:
                 connection.close()
                 raise StoreError(
-                    f"{self.path} 不像是 timetrace 的数据库（{cause}）",
-                    hint="文件没有被改动；换一个 --home，或先把它手工移走",
+                    tr("{path} 不像是 timetrace 的数据库（{cause}）", path=self.path, cause=cause),
+                    hint=tr("文件没有被改动；换一个 --home，或先把它手工移走"),
                 ) from cause
         self._connection = connection
         return self
@@ -115,18 +116,26 @@ class Store:
                 "SELECT value FROM meta WHERE key = ?", (META_SCHEMA_VERSION,)
             ).fetchone()
         except sqlite3.DatabaseError as cause:
-            raise StoreError(f"初始化失败：{cause}") from cause
+            raise StoreError(tr("初始化失败：{cause}", cause=cause)) from cause
         if row is not None and int(row["value"]) > SCHEMA_VERSION:
             raise StoreError(
-                f"数据库版本 {row['value']} 比这个 timetrace（{SCHEMA_VERSION}）新",
-                hint="升级 timetrace 再打开；数据没有被改动",
+                tr(
+                    "数据库版本 {version} 比这个 timetrace（{ours}）新",
+                    version=row["value"],
+                    ours=SCHEMA_VERSION,
+                ),
+                hint=tr("升级 timetrace 再打开；数据没有被改动"),
             )
         # v1 是唯一比我们旧的版本，而它相对 v2 的差别只有"多了个 mono 列"。
         # 我们不修任意旧 schema —— 只做一件已知无损的事：删掉那列（没有就什么都不做）。
         if row is not None and int(row["value"]) < SCHEMA_VERSION and int(row["value"]) != 1:
             raise StoreError(
-                f"数据库版本 {row['value']} 太旧，这个版本只认 {SCHEMA_VERSION}",
-                hint="先 export 再换数据目录；不做猜测式迁移",
+                tr(
+                    "数据库版本 {version} 太旧，这个版本只认 {ours}",
+                    version=row["value"],
+                    ours=SCHEMA_VERSION,
+                ),
+                hint=tr("先 export 再换数据目录；不做猜测式迁移"),
             )
         migrated = self._drop_legacy_sample_columns(connection)
         if row is None:
@@ -149,8 +158,8 @@ class Store:
                 connection.execute(f"ALTER TABLE samples DROP COLUMN {name}")
         except sqlite3.DatabaseError as cause:
             raise StoreError(
-                f"清理旧字段失败：{cause}",
-                hint="这个 SQLite 不支持 DROP COLUMN；先 export 再换一个数据目录",
+                tr("清理旧字段失败：{cause}", cause=cause),
+                hint=tr("这个 SQLite 不支持 DROP COLUMN；先 export 再换一个数据目录"),
             ) from cause
         return True
 
@@ -168,7 +177,7 @@ class Store:
     @property
     def connection(self) -> sqlite3.Connection:
         if self._connection is None:
-            raise StoreError("数据库还没打开", hint="先调用 open() / initialize()")
+            raise StoreError(tr("数据库还没打开"), hint=tr("先调用 open() / initialize()"))
         return self._connection
 
     # -------------------------------------------------------------- meta
@@ -401,7 +410,7 @@ class LockHolder:
     exe_path: str
 
     def describe(self) -> str:
-        return f"PID {self.pid}（启动于 {self.started_at}）"
+        return tr("PID {pid}（启动于 {started_at}）", pid=self.pid, started_at=self.started_at)
 
 
 class InstanceLock:
@@ -472,9 +481,9 @@ class InstanceLock:
         existing = self.holder()
         if existing is not None and not force and self._still_running(existing):
             raise LockBusy(
-                f"已经有一个 timetrace 在记录了：{existing.describe()}",
+                tr("已经有一个 timetrace 在记录了：{holder}", holder=existing.describe()),
                 holder_pid=existing.pid,
-                hint="先停掉它；确实要接管就加 --force（两个实例同时跑会重复计数）",
+                hint=tr("先停掉它；确实要接管就加 --force（两个实例同时跑会重复计数）"),
             )
         holder = LockHolder(
             pid=os.getpid(),
@@ -490,7 +499,7 @@ class InstanceLock:
             }
             self.path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         except OSError as cause:
-            raise StoreError(f"写不了锁文件 {self.path}：{cause}") from cause
+            raise StoreError(tr("写不了锁文件 {path}：{cause}", path=self.path, cause=cause)) from cause
         self._mine = holder
         return holder
 

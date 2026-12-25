@@ -61,6 +61,8 @@ python scripts/timetrace_dev.py report --range today
 python scripts/timetrace_dev.py report --range week --html   # generate single-file report
 ```
 
+**Interface language**: Chinese by default. Switch to English with `--lang en` on any subcommand, `TIMETRACE_LANG=en`, or `"language": "en"` in `config.json` (precedence: CLI > environment > config). The desktop control panel also has a 中文/English button that writes the choice to `config.json` only when you click it.
+
 ## Windows desktop app
 
 Built in a Windows dev environment, double-clicking `dist/timetrace.exe` starts recording and settles in the system tray. Clicking or right-clicking the icon opens a control panel to pause, resume, open today's HTML report or stop recording; data stays in `%LOCALAPPDATA%\timetrace` and is shared with the CLI.

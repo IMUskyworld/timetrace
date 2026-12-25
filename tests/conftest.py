@@ -13,3 +13,14 @@ def home_dir(tmp_path: Path) -> Path:
     target = tmp_path / "home"
     target.mkdir()
     return target
+
+
+@pytest.fixture(autouse=True)
+def _reset_interface_language(monkeypatch):
+    """每个用例从中性状态开始：默认中文、不继承外部的 TIMETRACE_LANG。"""
+    from timetrace.i18n import set_language
+
+    monkeypatch.delenv("TIMETRACE_LANG", raising=False)
+    set_language("zh")
+    yield
+    set_language("zh")

@@ -71,6 +71,8 @@ python scripts/timetrace_dev.py report --range today
 python scripts/timetrace_dev.py report --range week --html   # 生成单文件报告
 ```
 
+**界面语言**：默认中文；任意子命令加 `--lang en`、设 `TIMETRACE_LANG=en`，或在 `config.json` 写 `"language": "en"` 即可切到英文（优先级：命令行 > 环境变量 > 配置）。桌面控制面板也提供「中文/English」按钮，只在点击时才把选择写回 `config.json`。
+
 ## Windows 桌面应用
 
 在 Windows 开发环境构建后，双击 `dist/timetrace.exe` 即开始记录并驻留系统托盘。单击或右键图标会打开控制面板，可暂停、恢复、打开今日 HTML 报告或停止记录；数据继续保存在 `%LOCALAPPDATA%\timetrace`，与命令行版共用。

@@ -12,6 +12,7 @@ from datetime import UTC, date, datetime, timedelta
 
 from timetrace.domain import Range
 from timetrace.errors import UsageError
+from timetrace.i18n import tr
 
 RANGE_HELP = "可用取值：today | yesterday | week | month | all | YYYY-MM-DD | YYYY-MM-DD..YYYY-MM-DD"
 
@@ -123,55 +124,72 @@ def split_by_local_day(start: float, end: float) -> list[tuple[date, float]]:
     return sorted(buckets.items())
 
 
-def parse_range(spec: str | None, *, now: float | None = None) -> Range:
+def parse_range(spec: str | None, *, now: float | None = None, language: str | None = None) -> Range:
     """把 `today|yesterday|week|month|all|YYYY-MM-DD|A..B` 解析成 Range。
 
     `week` 从本周一开始，`month` 从本月 1 号开始；`end` 一律取"现在"，
     因为按 24:00 算会让早上的覆盖率看起来像 10%。
     """
+
+    def t(source: str, **kwargs: object) -> str:
+        return tr(source, lang=language, **kwargs)
+
     moment = now_epoch() if now is None else now
     raw = (spec or "today").strip()
     key = raw.lower()
     today = local_date(moment)
+    range_help = tr(RANGE_HELP, lang=language)
 
     if key == "today":
-        return Range(local_day_start(today), moment, "今天")
+        return Range(local_day_start(today), moment, t("今天"))
     if key == "yesterday":
         day = today - timedelta(days=1)
-        return Range(local_day_start(day), local_day_end(day), f"昨天 {day.isoformat()}")
+        return Range(local_day_start(day), local_day_end(day), t("昨天 {date}", date=day.isoformat()))
     if key == "week":
         monday = today - timedelta(days=today.weekday())
-        return Range(local_day_start(monday), moment, "本周")
+        return Range(local_day_start(monday), moment, t("本周"))
     if key == "month":
-        return Range(local_day_start(today.replace(day=1)), moment, "本月")
+        return Range(local_day_start(today.replace(day=1)), moment, t("本月"))
     if key == "all":
-        return Range(None, None, "全部")
+        return Range(None, None, t("全部"))
 
     if ".." in raw:
         left, _, right = raw.partition("..")
-        start_day = _parse_day(left.strip(), raw) if left.strip() else None
-        end_day = _parse_day(right.strip(), raw) if right.strip() else None
+        start_day = (
+            _parse_day(left.strip(), raw, range_help=range_help, language=language) if left.strip() else None
+        )
+        end_day = (
+            _parse_day(right.strip(), raw, range_help=range_help, language=language)
+            if right.strip()
+            else None
+        )
         start = local_day_start(start_day) if start_day else None
         end = local_day_end(end_day) if end_day else moment
         if start is not None and end is not None and end < start:
-            raise UsageError(f"区间结束早于开始：{raw}", hint=RANGE_HELP)
+            raise UsageError(t("区间结束早于开始：{raw}", raw=raw), hint=range_help)
         label = (
-            f"{start_day.isoformat() if start_day else '最早'} → {end_day.isoformat() if end_day else '现在'}"
+            f"{start_day.isoformat() if start_day else t('最早')}"
+            f" → {end_day.isoformat() if end_day else t('现在')}"
         )
         return Range(start, end, label)
 
-    day = _parse_day(raw, raw)
+    day = _parse_day(raw, raw, range_help=range_help, language=language)
     return Range(local_day_start(day), local_day_end(day), day.isoformat())
 
 
-def _parse_day(text: str, original: str) -> date:
+def _parse_day(
+    text: str, original: str, *, range_help: str | None = None, language: str | None = None
+) -> date:
+    hint = tr(RANGE_HELP, lang=language) if range_help is None else range_help
     try:
         return date.fromisoformat(text)
     except ValueError as cause:
-        raise UsageError(f"看不懂的区间：{original}", hint=RANGE_HELP) from cause
+        raise UsageError(
+            tr("看不懂的区间：{original}", lang=language, original=original), hint=hint
+        ) from cause
 
 
-def describe_range(rng: Range) -> str:
-    left = format_local(rng.start, "%Y-%m-%d %H:%M") if rng.start is not None else "最早"
-    right = format_local(rng.end, "%Y-%m-%d %H:%M") if rng.end is not None else "现在"
-    return f"{rng.label}（{left} → {right}）"
+def describe_range(rng: Range, *, language: str | None = None) -> str:
+    left = format_local(rng.start, "%Y-%m-%d %H:%M") if rng.start is not None else tr("最早", lang=language)
+    right = format_local(rng.end, "%Y-%m-%d %H:%M") if rng.end is not None else tr("现在", lang=language)
+    return tr("{label}（{left} → {right}）", lang=language, label=rng.label, left=left, right=right)

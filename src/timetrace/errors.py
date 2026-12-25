@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from timetrace.i18n import tr
+
 EXIT_OK = 0
 EXIT_RUNTIME = 1
 EXIT_USAGE = 2
@@ -26,7 +28,9 @@ class TimetraceError(Exception):
         self.code = code
 
     def __str__(self) -> str:
-        return f"{self.message}（{self.hint}）" if self.hint else self.message
+        if not self.hint:
+            return self.message
+        return tr("{message}（{hint}）", message=self.message, hint=self.hint)
 
 
 class UsageError(TimetraceError):

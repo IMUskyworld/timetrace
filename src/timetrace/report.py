@@ -16,7 +16,6 @@ from itertools import pairwise
 
 from timetrace.config import Config
 from timetrace.domain import (
-    BUCKET_LABELS,
     KIND_APP,
     KIND_GAP,
     KIND_IDLE,
@@ -25,7 +24,9 @@ from timetrace.domain import (
     Range,
     Segment,
     Segments,
+    bucket_labels,
 )
+from timetrace.i18n import DEFAULT_LANGUAGE, get_language, normalize_language, tr
 from timetrace.segment import app_runs, app_totals, focus_blocks, switch_count
 from timetrace.timeutil import (
     epoch_to_iso,
@@ -54,10 +55,21 @@ STRETCH_HTML_MAX = 40
 CALENDAR_HEATMAP_MIN_DAYS = 15
 TITLES_HTML_MAX = 60
 WEEKDAY_LABELS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+WEEKDAY_LABELS_EN = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 
-def daily_label(row: DailyRow) -> str:
+def _report_language(language: str | None) -> str:
+    if language:
+        normalized = normalize_language(language)
+        if normalized:
+            return normalized
+    return get_language() or DEFAULT_LANGUAGE
+
+
+def daily_label(row: DailyRow, language: str | None = None) -> str:
     """`10-06周一`：月-日 + 星期，比 ISO 短，比只有月-日 多一点上下文。"""
+    if _report_language(language) == "en":
+        return f"{row.day.strftime('%m-%d')} {WEEKDAY_LABELS_EN[row.day.weekday()]}"
     return f"{row.day.strftime('%m-%d')}{WEEKDAY_LABELS[row.day.weekday()]}"
 
 
@@ -71,9 +83,10 @@ class AppRow:
     share: float
     excluded: bool = False
     label: str = ""
+    language: str = "zh"
 
     def display(self) -> str:
-        return self.label or self.exe or "（无窗口）"
+        return self.label or self.exe or tr("（无窗口）", lang=self.language)
 
 
 @dataclass(slots=True)
@@ -119,10 +132,13 @@ class TitleRow:
     title: str
     seconds: float
     share: float  # 占区间总长
+    language: str = "zh"
 
     @property
     def display(self) -> str:
-        return f"{self.exe}  {self.title}" if self.title else f"{self.exe}  （无标题）"
+        if self.title:
+            return f"{self.exe}  {self.title}"
+        return f"{self.exe}  {tr('（无标题）', lang=self.language)}"
 
 
 @dataclass(slots=True)
@@ -225,6 +241,8 @@ class ReportData:
     # 只有配了 max_stretch_minutes 才非空 —— 规则不配就不出现。
     stretches: list[StretchRow] = field(default_factory=list)
     calendar: list[CalendarCell] = field(default_factory=list)
+    # 这份报告用哪种界面语言渲染（zh / en）；三态输出都读它。
+    language: str = "zh"
 
     @property
     def top_app(self) -> AppRow | None:
@@ -412,6 +430,7 @@ def build_report(
     include_titles: bool = False,
 ) -> ReportData:
     start, end = resolve_bounds(rng, segments, now=now)
+    lang = _report_language(config.language)
     clipped = clip_segments(segments.segments, start, end)
     # 先补洞再统计：区间里没被任何段覆盖的时间必须落进「未记录」，否则账本不守恒。
     accounted = fill_uncovered_as_gap(clipped, start, end)
@@ -449,6 +468,7 @@ def build_report(
             seconds=seconds,
             share=(seconds / span) if span else 0.0,
             excluded=False,
+            language=lang,
         )
         for exe, seconds in included_app.items()
     ]
@@ -458,16 +478,26 @@ def build_report(
             seconds=seconds,
             share=(seconds / span) if span else 0.0,
             excluded=True,
+            language=lang,
         )
         for exe, seconds in excluded_app.items()
     ]
     apps.sort(key=lambda row: (-row.seconds, row.exe, row.excluded))
-    for kind, label in BUCKET_LABELS.items():
+    for kind, label in bucket_labels(lang).items():
         seconds = totals.get(kind, 0.0)
         if seconds <= 0:
             continue
         share = (seconds / span) if span else 0.0
-        apps.append(AppRow(exe=kind, seconds=seconds, share=share, label=label, excluded=True))
+        apps.append(
+            AppRow(
+                exe=kind,
+                seconds=seconds,
+                share=share,
+                label=label,
+                excluded=True,
+                language=lang,
+            )
+        )
 
     blocks = [
         BlockRow(exe=block.exe, start=block.start, end=block.end, seconds=block.duration)
@@ -477,7 +507,7 @@ def build_report(
 
     hourly = _hourly(accounted)
     goals = _goals(per_app, config)
-    titles = _titles(accounted, span) if include_titles else []
+    titles = _titles(accounted, span, language=lang) if include_titles else []
     stretches = _stretches(accounted, config)
     daily = _daily(accounted, start, end, runs=runs)
     calendar = _calendar(daily)
@@ -489,7 +519,7 @@ def build_report(
         "discarded": float(segments.discarded),
         "errors": float(segments.error_count),
     }
-    notes = _notes(span, covered, quality, config)
+    notes = _notes(span, covered, quality, config, language=lang)
 
     return ReportData(
         generated_at=generated_at if generated_at is not None else now,
@@ -514,6 +544,7 @@ def build_report(
         notes=notes,
         interval=config.interval,
         focus_min=config.focus_min,
+        language=lang,
     )
 
 
@@ -601,7 +632,7 @@ def _stretch_row(start: float, end: float, exes: list[str]) -> StretchRow:
     return StretchRow(start=start, end=end, seconds=max(0.0, end - start), exes=tuple(exes))
 
 
-def _titles(segments: list[Segment], span: float) -> list[TitleRow]:
+def _titles(segments: list[Segment], span: float, *, language: str = "zh") -> list[TitleRow]:
     """按 (exe, title) 聚合应用时长。
 
     这条以前只在 console 里有，而且是**数采样条数** —— 跟报告其它列（秒）不是一个口径，
@@ -619,6 +650,7 @@ def _titles(segments: list[Segment], span: float) -> list[TitleRow]:
             title=title,
             seconds=seconds,
             share=(seconds / span) if span else 0.0,
+            language=language,
         )
         for (exe, title), seconds in buckets.items()
     ]
@@ -692,30 +724,45 @@ def _daily(
     return [rows[day] for day in sorted(rows)]
 
 
-def _notes(span: float, covered: float, quality: dict[str, float], config: Config) -> list[str]:
+def _notes(
+    span: float,
+    covered: float,
+    quality: dict[str, float],
+    config: Config,
+    *,
+    language: str | None = None,
+) -> list[str]:
+    def t(source: str, **kwargs: object) -> str:
+        return tr(source, lang=language, **kwargs)
+
     notes: list[str] = []
     if span <= 0:
-        notes.append("这个区间是空的（没有可报告的时间）")
+        notes.append(t("这个区间是空的（没有可报告的时间）"))
         return notes
     if covered <= 0:
-        notes.append("区间内没有任何采样：timetrace 可能没在跑（试 `timetrace track` 或检查 autostart）")
+        notes.append(t("区间内没有任何采样：timetrace 可能没在跑（试 `timetrace track` 或检查 autostart）"))
         return notes
     coverage = covered / span
     if coverage < 0.5:
         notes.append(
-            f"覆盖率只有 {format_percent(coverage)}：区间内大部分时间没有记录，"
-            "先确认 tracker 一直在跑，再相信下面的数字"
+            t(
+                "覆盖率只有 {coverage}：区间内大部分时间没有记录，先确认 tracker 一直在跑，再相信下面的数字",
+                coverage=format_percent(coverage),
+            )
         )
     if quality["max_interval"] > config.gap_limit:
         over = format_duration(config.gap_limit)
         notes.append(
-            f"最大采样间隔 {format_duration(quality['max_interval'])}（超过 {over} 算断档）："
-            "这段被记成「未记录」，没有摊给任何应用"
+            t(
+                "最大采样间隔 {interval}（超过 {over} 算断档）：这段被记成「未记录」，没有摊给任何应用",
+                interval=format_duration(quality["max_interval"]),
+                over=over,
+            )
         )
     if quality["errors"] > 0:
-        notes.append(f"有 {int(quality['errors'])} 条采样出错（拿不到前台窗口），已单独计数")
+        notes.append(t("有 {count} 条采样出错（拿不到前台窗口），已单独计数", count=int(quality["errors"])))
     if quality["discarded"] > 0:
-        notes.append(f"丢弃了 {int(quality['discarded'])} 条时间倒退的异常采样（NTP 校时？）")
+        notes.append(t("丢弃了 {count} 条时间倒退的异常采样（NTP 校时？）", count=int(quality["discarded"])))
     return notes
 
 
@@ -735,20 +782,32 @@ def pad(text: str, width: int, *, align: str = "left") -> str:
 
 
 def render_console(data: ReportData) -> str:
+    lang = _report_language(data.language)
+
+    def t(source: str, **kwargs: object) -> str:
+        return tr(source, lang=lang, **kwargs)
+
     lines: list[str] = []
-    header = (
-        f"timetrace · {data.range_label}"
-        f"  覆盖率 {format_percent(data.coverage)}"
-        f"  最大采样间隔 {format_duration(data.quality['max_interval'])}"
-        f"  切换 {data.switches} 次"
+    header = t(
+        "timetrace · {label}  覆盖率 {coverage}  最大采样间隔 {interval}  切换 {switches} 次",
+        label=data.range_label,
+        coverage=format_percent(data.coverage),
+        interval=format_duration(data.quality["max_interval"]),
+        switches=data.switches,
     )
     lines.append(header)
-    lines.append(f"区间 {format_local(data.range_start)} → {format_local(data.range_end)}")
+    lines.append(
+        t(
+            "区间 {start} → {end}",
+            start=format_local(data.range_start),
+            end=format_local(data.range_end),
+        )
+    )
     lines.append("")
 
     width = max([display_width(row.display()) for row in data.apps] + [18])
-    header_cells = f"{pad('时长', 9, align='right')}  {pad('占区间', 8, align='right')}"
-    lines.append(f"  {pad('应用', width)}  {header_cells}  最长专注块")
+    header_cells = f"{pad(t('时长'), 9, align='right')}  {pad(t('占区间'), 8, align='right')}"
+    lines.append(f"  {pad(t('应用'), width)}  {header_cells}  {t('最长专注块')}")
     longest: dict[str, BlockRow] = {}
     for block in data.focus:
         longest.setdefault(block.exe, block)
@@ -757,7 +816,11 @@ def render_console(data: ReportData) -> str:
         if row.excluded and row.label == "":
             continue  # 被排除的进程不进排名表，稍后单独列（§9.8）
         block = longest.get(row.exe)
-        block_text = f"{format_duration(block.seconds)}（{block.window()}）" if block else "—"
+        block_text = (
+            t("{duration}（{window}）", duration=format_duration(block.seconds), window=block.window())
+            if block
+            else "—"
+        )
         lines.append(
             f"  {pad(row.display(), width)}  {pad(format_duration(row.seconds), 9, align='right')}"
             f"  {pad(format_percent(row.share), 8, align='right')}  {block_text}"
@@ -765,7 +828,7 @@ def render_console(data: ReportData) -> str:
 
     if excluded_rows:
         lines.append("")
-        lines.append("  被排除的进程（--exclude / tracker 自己，不计入上面的排名）")
+        lines.append(t("  被排除的进程（--exclude / tracker 自己，不计入上面的排名）"))
         for row in excluded_rows:
             lines.append(
                 f"  {pad(row.display(), width)}  {pad(format_duration(row.seconds), 9, align='right')}"
@@ -775,7 +838,13 @@ def render_console(data: ReportData) -> str:
     if data.stretches:
         lines.append("")
         threshold = format_duration(data.stretch_minutes * 60)
-        lines.append(f"  提醒（连续没离开 ≥ {threshold}，共 {len(data.stretches)} 段）")
+        lines.append(
+            t(
+                "  提醒（连续没离开 ≥ {threshold}，共 {count} 段）",
+                threshold=threshold,
+                count=len(data.stretches),
+            )
+        )
         for row in data.stretches[:STRETCH_CONSOLE_MAX]:
             joined = " + ".join(row.exes) or "—"
             lines.append(
@@ -783,12 +852,12 @@ def render_console(data: ReportData) -> str:
             )
         hidden = len(data.stretches) - STRETCH_CONSOLE_MAX
         if hidden > 0:
-            lines.append(f"  …… 还有 {hidden} 段，用 --json 看完整列表")
-        lines.append("  （只报事实：工具不知道这段时间你是在干活还是在发呆）")
+            lines.append(t("  …… 还有 {count} 段，用 --json 看完整列表", count=hidden))
+        lines.append(t("  （只报事实：工具不知道这段时间你是在干活还是在发呆）"))
 
     if data.titles:
         lines.append("")
-        lines.append("  按窗口标题")
+        lines.append(t("  按窗口标题"))
         for row in data.titles[:TITLES_CONSOLE_MAX]:
             lines.append(
                 f"  {pad(format_duration(row.seconds), 9, align='right')}  "
@@ -796,41 +865,64 @@ def render_console(data: ReportData) -> str:
             )
         hidden = len(data.titles) - TITLES_CONSOLE_MAX
         if hidden > 0:
-            lines.append(f"  …… 还有 {hidden} 个标题，用 --html 或 --json 看完整列表")
+            lines.append(t("  …… 还有 {count} 个标题，用 --html 或 --json 看完整列表", count=hidden))
 
     if data.goals:
         lines.append("")
-        lines.append(f"  目标对比（区间：{data.range_label}）")
+        lines.append(t("  目标对比（区间：{label}）", label=data.range_label))
         for row in data.goals:
             if row.over_seconds > 0:
-                state = f"超出 {format_duration(row.over_seconds)}"
+                state = t("超出 {duration}", duration=format_duration(row.over_seconds))
             elif row.remaining_seconds > 0:
-                state = f"还差 {format_duration(row.remaining_seconds)}"
+                state = t("还差 {duration}", duration=format_duration(row.remaining_seconds))
             else:
-                state = "刚好达成"
+                state = t("刚好达成")
             lines.append(
-                f"  {pad(row.exe, 18)}  目标 {pad(format_duration(row.target_seconds), 9, align='right')}"
-                f"  实际 {pad(format_duration(row.actual_seconds), 9, align='right')}"
-                f"  进度 {pad(format_percent(row.progress), 7, align='right')}  {state}"
+                t(
+                    "  {exe}  目标 {target}  实际 {actual}  进度 {progress}  {state}",
+                    exe=pad(row.exe, 18),
+                    target=pad(format_duration(row.target_seconds), 9, align="right"),
+                    actual=pad(format_duration(row.actual_seconds), 9, align="right"),
+                    progress=pad(format_percent(row.progress), 7, align="right"),
+                    state=state,
+                )
             )
-        lines.append("  （只报进度，不打分：工具不知道这些时间用得好不好）")
+        lines.append(t("  （只报进度，不打分：工具不知道这些时间用得好不好）"))
 
     if len(data.daily) > 1:
         lines.append("")
         hidden = len(data.daily) - DAILY_CONSOLE_MAX_DAYS
-        suffix = f"（只列最近 {DAILY_CONSOLE_MAX_DAYS} 天，共 {len(data.daily)} 天）" if hidden > 0 else ""
-        lines.append(f"  每日明细{suffix}")
+        suffix = (
+            t(
+                "（只列最近 {max_days} 天，共 {total} 天）",
+                max_days=DAILY_CONSOLE_MAX_DAYS,
+                total=len(data.daily),
+            )
+            if hidden > 0
+            else ""
+        )
+        lines.append(t("  每日明细{suffix}", suffix=suffix))
         lines.append(
-            f"  {pad('日期', 9)}  {pad('应用', 8, align='right')}  {pad('空闲', 8, align='right')}"
-            f"  {pad('未记录', 8, align='right')}  {pad('锁屏', 7, align='right')}"
-            f"  {pad('暂停', 7, align='right')}  {pad('覆盖率', 8, align='right')}  头号应用"
+            "  "
+            + "  ".join(
+                [
+                    pad(t("日期"), 9),
+                    pad(t("应用"), 8, align="right"),
+                    pad(t("空闲"), 8, align="right"),
+                    pad(t("未记录"), 8, align="right"),
+                    pad(t("锁屏"), 7, align="right"),
+                    pad(t("暂停"), 7, align="right"),
+                    pad(t("覆盖率"), 8, align="right"),
+                    t("头号应用"),
+                ]
+            )
         )
         for row in data.daily[-DAILY_CONSOLE_MAX_DAYS:]:
             top = row.top_app
             top_text = f"{top[0]} {format_duration(top[1])}" if top else "—"
             kinds = row.kind_seconds
             lines.append(
-                f"  {pad(daily_label(row), 9)}"
+                f"  {pad(daily_label(row, lang), 9)}"
                 f"  {pad(format_duration(row.app_seconds), 8, align='right')}"
                 f"  {pad(format_duration(kinds[KIND_IDLE]), 8, align='right')}"
                 f"  {pad(format_duration(kinds[KIND_GAP]), 8, align='right')}"
@@ -840,7 +932,7 @@ def render_console(data: ReportData) -> str:
             )
 
     lines.append("")
-    lines.append("  每小时在用什么")
+    lines.append(t("  每小时在用什么"))
     peak = max((row.seconds for row in data.hourly), default=0.0)
     for row in data.hourly:
         if row.seconds <= 0:
@@ -857,10 +949,13 @@ def render_console(data: ReportData) -> str:
 
     lines.append("")
     lines.append(
-        f"  采样 {int(data.quality['sample_count'])} 条"
-        f"（中位间隔 {format_duration(data.quality['median_interval'])}"
-        f"、异常 {int(data.quality['errors'])}"
-        f"、丢弃 {int(data.quality['discarded'])}）"
+        t(
+            "  采样 {samples} 条（中位间隔 {median}、异常 {errors}、丢弃 {discarded}）",
+            samples=int(data.quality["sample_count"]),
+            median=format_duration(data.quality["median_interval"]),
+            errors=int(data.quality["errors"]),
+            discarded=int(data.quality["discarded"]),
+        )
     )
     return "\n".join(lines)
 

@@ -12,6 +12,7 @@ import hashlib
 from html import escape
 
 from timetrace.domain import KIND_APP, KIND_GAP, KIND_IDLE, KIND_LOCKED, KIND_PAUSED
+from timetrace.i18n import normalize_language, tr
 from timetrace.report import (
     CALENDAR_HEATMAP_MIN_DAYS,
     DAILY_HTML_CHART_MAX_DAYS,
@@ -43,6 +44,7 @@ DAILY_LEGEND = (
     (KIND_PAUSED, "暂停"),
 )
 DAILY_STACK_ORDER = (KIND_APP, KIND_IDLE, KIND_LOCKED, KIND_PAUSED, KIND_GAP)
+MONTHS_EN = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
 PALETTE = (
@@ -63,7 +65,22 @@ def app_color(exe: str) -> str:
     return PALETTE[digest[0] % len(PALETTE)]
 
 
+def _lang_of(language: str) -> str:
+    return normalize_language(language) or "zh"
+
+
+def _month_label(month: int, lang: str) -> str:
+    if lang == "en":
+        return MONTHS_EN[(month - 1) % 12]
+    return f"{month}月"
+
+
 def render_html(data: ReportData) -> str:
+    lang = _lang_of(data.language)
+
+    def t(source: str, **kwargs: object) -> str:
+        return tr(source, lang=lang, **kwargs)
+
     rows = [row for row in data.apps if row.label == ""]
     ranked = [row for row in rows if not row.excluded]
     specials = [row for row in data.apps if row.label]
@@ -91,13 +108,14 @@ def render_html(data: ReportData) -> str:
     stretches_section = _stretches_section(data)
     blocks = "\n".join(
         f"<li><b>{escape(block.exe)}</b> {escape(format_duration(block.seconds))}"
-        f'<span class="muted">（{escape(block.window())}）</span></li>'
+        f'<span class="muted">{escape(t("（{window}）", window=block.window()))}</span></li>'
         for block in data.focus[:12]
     )
     notes = "\n".join(f"<li>{escape(note)}</li>" for note in data.notes)
+    lang_tag = "en" if lang == "en" else "zh-CN"
 
     return f"""<!doctype html>
-<html lang="zh-CN">
+<html lang="{lang_tag}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -158,46 +176,46 @@ footer {{ margin-top:2.5rem; color:var(--ink3); font-size:.8rem; }}
 <div class="wrap">
   <h1>timetrace · {escape(data.range_label)}</h1>
   <p class="sub">{escape(format_local(data.range_start))} → {escape(format_local(data.range_end))}
-     · 生成于 {escape(format_local(data.generated_at))}</p>
+     · {escape(t("生成于 {when}", when=format_local(data.generated_at)))}</p>
 
   <div class="cards">
-    <div class="card"><div class="k">覆盖率</div><div class="v">{escape(format_percent(data.coverage))}</div></div>
-    <div class="card"><div class="k">应用时间</div><div class="v">{escape(format_duration(data.totals.get(KIND_APP, 0.0)))}</div></div>
-    <div class="card"><div class="k">空闲</div><div class="v">{escape(format_duration(data.totals.get(KIND_IDLE, 0.0)))}</div></div>
-    <div class="card"><div class="k">未记录</div><div class="v">{escape(format_duration(data.totals.get(KIND_GAP, 0.0)))}</div></div>
-    <div class="card"><div class="k">切换次数</div><div class="v">{data.switches}</div></div>
+    <div class="card"><div class="k">{escape(t("覆盖率"))}</div><div class="v">{escape(format_percent(data.coverage))}</div></div>
+    <div class="card"><div class="k">{escape(t("应用时间"))}</div><div class="v">{escape(format_duration(data.totals.get(KIND_APP, 0.0)))}</div></div>
+    <div class="card"><div class="k">{escape(t("空闲"))}</div><div class="v">{escape(format_duration(data.totals.get(KIND_IDLE, 0.0)))}</div></div>
+    <div class="card"><div class="k">{escape(t("未记录"))}</div><div class="v">{escape(format_duration(data.totals.get(KIND_GAP, 0.0)))}</div></div>
+    <div class="card"><div class="k">{escape(t("切换次数"))}</div><div class="v">{data.switches}</div></div>
   </div>
 
-  <h2>应用排行</h2>
-  {chr(10).join(bars) or '<p class="muted">这个区间里没有应用时间。</p>'}
+  <h2>{escape(t("应用排行"))}</h2>
+  {chr(10).join(bars) or f'<p class="muted">{escape(t("这个区间里没有应用时间。"))}</p>'}
 
-  {f"<h2>目标对比</h2>{goals_section}" if goals_section else ""}
+  {f"<h2>{escape(t('目标对比'))}</h2>{goals_section}" if goals_section else ""}
 
-  {f"<h2>连续没离开</h2>{stretches_section}" if stretches_section else ""}
+  {f"<h2>{escape(t('连续没离开'))}</h2>{stretches_section}" if stretches_section else ""}
 
-  {f"<h2>被排除的进程</h2>{excluded_section}" if excluded_section else ""}
+  {f"<h2>{escape(t('被排除的进程'))}</h2>{excluded_section}" if excluded_section else ""}
 
-  {f"<h2>按窗口标题</h2>{titles_section}" if titles_section else ""}
+  {f"<h2>{escape(t('按窗口标题'))}</h2>{titles_section}" if titles_section else ""}
 
-  {f"<h2>每日趋势</h2>{daily_section}" if daily_section else ""}
+  {f"<h2>{escape(t('每日趋势'))}</h2>{daily_section}" if daily_section else ""}
 
-  <h2>每小时在用什么</h2>
+  <h2>{escape(t("每小时在用什么"))}</h2>
   {hourly}
 
-  <h2>专注块（≥ {escape(format_duration(data.focus_min * 60))} 不切换）</h2>
-  {f"<ul>{blocks}</ul>" if blocks else '<p class="muted">没有达到阈值的专注块。</p>'}
+  <h2>{escape(t("专注块（≥ {duration} 不切换）", duration=format_duration(data.focus_min * 60)))}</h2>
+  {f"<ul>{blocks}</ul>" if blocks else f'<p class="muted">{escape(t("没有达到阈值的专注块。"))}</p>'}
 
-  <h2>账本可信度</h2>
+  <h2>{escape(t("账本可信度"))}</h2>
   <p class="quality">
-    采样 {int(data.quality["sample_count"])} 条 ·
-    中位间隔 {escape(format_duration(data.quality["median_interval"]))} ·
-    最大间隔 {escape(format_duration(data.quality["max_interval"]))} ·
-    异常采样 {int(data.quality["errors"])} 条 ·
-    丢弃 {int(data.quality["discarded"])} 条
+    {escape(t("采样 {samples} 条 ·", samples=int(data.quality["sample_count"])))}
+    {escape(t("中位间隔 {median} ·", median=format_duration(data.quality["median_interval"])))}
+    {escape(t("最大间隔 {interval} ·", interval=format_duration(data.quality["max_interval"])))}
+    {escape(t("异常采样 {errors} 条 ·", errors=int(data.quality["errors"])))}
+    {escape(t("丢弃 {discarded} 条", discarded=int(data.quality["discarded"])))}
   </p>
   {f"<ul>{notes}</ul>" if notes else ""}
 
-  <footer>由 timetrace 生成。数据从未离开这台机器：没有网络请求、没有账号、没有遥测。</footer>
+  <footer>{escape(t("由 timetrace 生成。数据从未离开这台机器：没有网络请求、没有账号、没有遥测。"))}</footer>
 </div>
 </body>
 </html>
@@ -205,6 +223,11 @@ footer {{ margin-top:2.5rem; color:var(--ink3); font-size:.8rem; }}
 
 
 def _hourly_chart(data: ReportData, headline: list[AppRow]) -> str:
+    lang = _lang_of(data.language)
+
+    def t(source: str, **kwargs: object) -> str:
+        return tr(source, lang=lang, **kwargs)
+
     order = [row.exe for row in headline]
     shown = order[:5]
     width, height = 720, 180
@@ -215,7 +238,7 @@ def _hourly_chart(data: ReportData, headline: list[AppRow]) -> str:
     peak = max((row.seconds for row in data.hourly), default=0.0) or 1.0
 
     parts = [
-        f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="每小时应用时间">',
+        f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{escape(t("每小时应用时间"))}">',
         f'<line x1="{left}" y1="{height - bottom}" x2="{width - 8}" y2="{height - bottom}" stroke="#c3cad2"/>',
     ]
     for row in data.hourly:
@@ -240,8 +263,8 @@ def _hourly_chart(data: ReportData, headline: list[AppRow]) -> str:
             f'<text x="{text_x:.1f}" y="{height - bottom + 14}" font-size="10" text-anchor="middle" '
             f'fill="#8a949f">{hour:02d}</text>'
         )
-    peak_label = escape(format_duration(peak))
-    parts.append(f'<text x="{left}" y="12" font-size="10" fill="#8a949f">峰值 {peak_label}／小时</text>')
+    peak_label = escape(t("峰值 {peak}／小时", peak=format_duration(peak)))
+    parts.append(f'<text x="{left}" y="12" font-size="10" fill="#8a949f">{peak_label}</text>')
     parts.append("</svg>")
     return "\n".join(parts)
 
@@ -250,6 +273,7 @@ def _stretches_section(data: ReportData) -> str:
     """连续没离开的时段。按长度排，超阈值的才列 —— 只报事实，不判断好坏。"""
     if not data.stretches:
         return ""
+    lang = _lang_of(data.language)
     rows = data.stretches[:STRETCH_HTML_MAX]
     peak = max((row.seconds for row in rows), default=0.0) or 1.0
     body: list[str] = []
@@ -266,11 +290,12 @@ def _stretches_section(data: ReportData) -> str:
             f"</div>"
         )
     hidden = len(data.stretches) - len(rows)
-    more = f'<p class="legend">还有 {hidden} 段未列出（--json 可看完整列表）。</p>' if hidden > 0 else ""
-    note = (
-        f'<p class="legend">阈值 {escape(format_duration(data.stretch_minutes * 60))}；'
-        "只报事实 —— 工具不知道这段时间你是在干活还是在发呆。</p>"
+    more = (
+        f'<p class="legend">{escape(tr("还有 {count} 段未列出（--json 可看完整列表）。", lang=lang, count=hidden))}</p>'
+        if hidden > 0
+        else ""
     )
+    note = f'<p class="legend">{escape(tr("阈值 {threshold}；只报事实 —— 工具不知道这段时间你是在干活还是在发呆。", lang=lang, threshold=format_duration(data.stretch_minutes * 60)))}</p>'
     return "\n".join(body) + more + note
 
 
@@ -279,6 +304,7 @@ def _excluded_section(data: ReportData) -> str:
 
     它们的时间照常入账（否则守恒律就破了），只是不参与"前 N 名"的排名。
     """
+    lang = _lang_of(data.language)
     rows = [row for row in data.apps if row.label == "" and row.excluded]
     if not rows:
         return ""
@@ -295,14 +321,15 @@ def _excluded_section(data: ReportData) -> str:
             f'<span class="bar-share">{escape(format_percent(row.share))}</span></span>'
             f"</div>"
         )
-    note = '<p class="legend">这些进程被 --exclude 或 tracker 自己排除，时间照记但不参与排名。</p>'
+    note = f'<p class="legend">{escape(tr("这些进程被 --exclude 或 tracker 自己排除，时间照记但不参与排名。", lang=lang))}</p>'
     return "\n".join(body) + note
 
 
 def _titles_section(data: ReportData) -> str:
     """窗口标题细分。与 console/JSON 同一份数据，按时长排，长标题截断但整串留在 title 属性里。"""
+    lang = _lang_of(data.language)
     if not data.titles:
-        return '<p class="muted">这个区间没有记录到窗口标题。</p>'
+        return f'<p class="muted">{escape(tr("这个区间没有记录到窗口标题。", lang=lang))}</p>'
     rows = data.titles[:TITLES_HTML_MAX]
     peak = max((row.seconds for row in rows), default=0.0) or 1.0
     body: list[str] = []
@@ -318,7 +345,11 @@ def _titles_section(data: ReportData) -> str:
             f"</div>"
         )
     hidden = len(data.titles) - len(rows)
-    more = f'<p class="legend">还有 {hidden} 个标题未列出（--json 可看完整列表）。</p>' if hidden > 0 else ""
+    more = (
+        f'<p class="legend">{escape(tr("还有 {count} 个标题未列出（--json 可看完整列表）。", lang=lang, count=hidden))}</p>'
+        if hidden > 0
+        else ""
+    )
     return "\n".join(body) + more
 
 
@@ -326,18 +357,19 @@ def _goals_section(data: ReportData) -> str:
     """目标进度条。超了就往右溢出并标"超出"，但不给颜色奖励、不给对错判断。"""
     if not data.goals:
         return ""
+    lang = _lang_of(data.language)
     peak = max((row.target_seconds for row in data.goals), default=0.0) or 1.0
     rows: list[str] = []
     for row in data.goals:
         target_w = row.target_seconds / peak * 100.0
         actual_w = row.actual_seconds / peak * 100.0
         state = (
-            f"超出 {escape(format_duration(row.over_seconds))}"
+            escape(tr("超出 {duration}", lang=lang, duration=format_duration(row.over_seconds)))
             if row.over_seconds > 0
             else (
-                f"还差 {escape(format_duration(row.remaining_seconds))}"
+                escape(tr("还差 {duration}", lang=lang, duration=format_duration(row.remaining_seconds)))
                 if row.remaining_seconds > 0
-                else "刚好达成"
+                else escape(tr("刚好达成", lang=lang))
             )
         )
         rows.append(
@@ -348,11 +380,13 @@ def _goals_section(data: ReportData) -> str:
             f'<span class="goal-fill" style="width:{actual_w:.2f}%"></span>'
             f"</span>"
             f'<span class="bar-value">{escape(format_duration(row.actual_seconds))}'
-            f'<span class="bar-share">目标 {escape(format_duration(row.target_seconds))}'
+            f'<span class="bar-share">{escape(tr("目标 {duration}", lang=lang, duration=format_duration(row.target_seconds)))}'
             f" · {escape(format_percent(row.progress))} · {state}</span></span>"
             f"</div>"
         )
-    note = '<p class="legend">目标来自 config.json 的 goals；只报进度，不打分。</p>'
+    note = (
+        f'<p class="legend">{escape(tr("目标来自 config.json 的 goals；只报进度，不打分。", lang=lang))}</p>'
+    )
     return "\n".join(rows) + note
 
 
@@ -365,6 +399,7 @@ def _calendar_chart(data: ReportData) -> str:
     格子按**应用时长**着色 —— 空闲和未记录不涂深，否则休眠一整天会看起来像忙了一整天。
     每格的 `<title>` 里给绝对数值，颜色只负责"哪天多哪天少"。
     """
+    lang = _lang_of(data.language)
     cells = data.calendar
     if len(cells) <= 1:
         return ""
@@ -391,12 +426,12 @@ def _calendar_chart(data: ReportData) -> str:
         # width/height 写死在标签上 + CSS 里 .calendar 不拉伸：
         # 全局 `svg{width:100%}` 会把这张小图撑满整栏，格子和月份标签会被放大 8 倍。
         f'<svg class="calendar" width="{width}" height="{height}" viewBox="0 0 {width} {height}" '
-        f'role="img" aria-label="按周排列的每日应用时长热力图">',
+        f'role="img" aria-label="{escape(tr("按周排列的每日应用时长热力图", lang=lang))}">',
     ]
     for row, label in ((0, "一"), (2, "三"), (4, "五")):
         parts.append(
             f'<text x="{left - 8}" y="{top + row * step + cell - 3}" font-size="9" '
-            f'text-anchor="end" fill="#8a949f">{label}</text>'
+            f'text-anchor="end" fill="#8a949f">{escape(tr(label, lang=lang))}</text>'
         )
 
     shown_months: set[tuple[int, int]] = set()
@@ -412,28 +447,29 @@ def _calendar_chart(data: ReportData) -> str:
         if cell_data is None:
             continue
         if not cell_data.has_samples:
-            fill, level = "#f0f2f5", "无记录"
+            fill, level = "#f0f2f5", tr("无记录", lang=lang)
         elif cell_data.app_seconds <= 0:
             fill, level = CALENDAR_LEVELS[0], "0"
         else:
             ratio = cell_data.app_seconds / peak
             index = min(len(CALENDAR_LEVELS) - 1, max(1, int(ratio * len(CALENDAR_LEVELS))))
             fill = CALENDAR_LEVELS[index]
-            level = escape(format_duration(cell_data.app_seconds))
+            level = format_duration(cell_data.app_seconds)
         parts.append(
             f'<rect x="{x}" y="{y}" width="{cell}" height="{cell}" rx="2" fill="{fill}">'
-            f"<title>{escape(day.isoformat())} · 应用 {level}</title></rect>"
+            f"<title>{escape(tr('{date} · 应用 {level}', lang=lang, date=day.isoformat(), level=level))}</title></rect>"
         )
         key = (day.year, day.month)
         if row == 0 and key not in shown_months:
             shown_months.add(key)
-            parts.append(f'<text x="{x}" y="{top - 5}" font-size="9" fill="#8a949f">{day.month}月</text>')
+            parts.append(
+                f'<text x="{x}" y="{top - 5}" font-size="9" fill="#8a949f">{_month_label(day.month, lang)}</text>'
+            )
 
     parts.append("</svg>")
     legend = (
-        '<p class="legend">日历按周排列，颜色深浅 = 当天应用时长'
-        "（灰色 = 当天完全没有采样；浅蓝 = 有采样但没用到任何应用）。"
-        "空闲与未记录不在色阶里 —— 逐日明细表五个桶都还在。</p>"
+        '<p class="legend">'
+        f"{escape(tr('日历按周排列，颜色深浅 = 当天应用时长（灰色 = 当天完全没有采样；浅蓝 = 有采样但没用到任何应用）。空闲与未记录不在色阶里 —— 逐日明细表五个桶都还在。', lang=lang))}</p>"
     )
     return "\n".join(parts) + legend
 
@@ -446,20 +482,22 @@ def _daily_section(data: ReportData) -> str:
     """
     if len(data.daily) <= 1:
         return ""
+    lang = _lang_of(data.language)
     parts: list[str] = []
     if len(data.daily) <= DAILY_HTML_CHART_MAX_DAYS:
-        parts.append(_daily_chart(data.daily))
+        parts.append(_daily_chart(data.daily, lang))
     if len(data.daily) > CALENDAR_HEATMAP_MIN_DAYS:
         parts.append(_calendar_chart(data))
-    parts.append(_daily_table(data.daily))
+    parts.append(_daily_table(data.daily, lang))
     legend = "".join(
-        f'<i style="background:{DAILY_COLORS[kind]}"></i>{escape(label)}' for kind, label in DAILY_LEGEND
+        f'<i style="background:{DAILY_COLORS[kind]}"></i>{escape(tr(label, lang=lang))}'
+        for kind, label in DAILY_LEGEND
     )
     parts.append(f'<p class="legend">{legend}</p>')
     return "\n".join(parts)
 
 
-def _daily_chart(rows: list[DailyRow]) -> str:
+def _daily_chart(rows: list[DailyRow], lang: str = "zh") -> str:
     """每根柱子是一天，从下往上按 应用 → 空闲 → 锁屏 → 暂停 → 未记录 堆叠。
 
     高度按"当天被记录到的总时长"归一，所以休眠一整天的那天会明显矮一截 ——
@@ -473,7 +511,7 @@ def _daily_chart(rows: list[DailyRow]) -> str:
     peak = max((row.covered for row in rows), default=0.0) or 1.0
 
     parts = [
-        f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="每日应用时间堆叠图">',
+        f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{escape(tr("每日应用时间堆叠图", lang=lang))}">',
         f'<line x1="{left}" y1="{height - bottom}" x2="{width - 8}" y2="{height - bottom}" stroke="#c3cad2"/>',
     ]
     bar_w = max(3.0, slot - 3.0)
@@ -487,10 +525,11 @@ def _daily_chart(rows: list[DailyRow]) -> str:
                 continue
             chunk = seconds / peak * plot_h
             cursor -= chunk
+            kind_text = kind if lang == "zh" else tr(_KIND_LABELS[kind], lang=lang)
             parts.append(
                 f'<rect x="{x:.1f}" y="{cursor:.1f}" width="{bar_w:.1f}" height="{chunk:.1f}" '
-                f'fill="{DAILY_COLORS[kind]}"><title>{escape(daily_label(row))} '
-                f"{escape(kind)} {escape(format_duration(seconds))}</title></rect>"
+                f'fill="{DAILY_COLORS[kind]}"><title>{escape(daily_label(row, lang))} '
+                f"{escape(kind_text)} {escape(format_duration(seconds))}</title></rect>"
             )
         if index % label_every == 0 or index == len(rows) - 1:
             parts.append(
@@ -498,18 +537,29 @@ def _daily_chart(rows: list[DailyRow]) -> str:
                 f'text-anchor="middle" fill="#8a949f">{escape(row.day.strftime("%m-%d"))}</text>'
             )
     parts.append(
-        f'<text x="{left}" y="12" font-size="10" fill="#8a949f">峰值 {escape(format_duration(peak))}／天</text>'
+        f'<text x="{left}" y="12" font-size="10" fill="#8a949f">{escape(tr("峰值 {peak}／天", lang=lang, peak=format_duration(peak)))}</text>'
     )
     parts.append("</svg>")
     return "\n".join(parts)
 
 
-def _daily_table(rows: list[DailyRow]) -> str:
+_KIND_LABELS = {
+    KIND_APP: "应用",
+    KIND_IDLE: "空闲",
+    KIND_GAP: "未记录",
+    KIND_LOCKED: "锁屏",
+    KIND_PAUSED: "暂停",
+}
+
+
+def _daily_table(rows: list[DailyRow], lang: str = "zh") -> str:
     shown = rows[-DAILY_HTML_TABLE_MAX_DAYS:]
     hidden = len(rows) - len(shown)
     head = (
-        "<tr><th>日期</th><th>应用</th><th>空闲</th><th>未记录</th>"
-        "<th>锁屏</th><th>暂停</th><th>覆盖率</th><th>头号应用</th></tr>"
+        f"<tr><th>{escape(tr('日期', lang=lang))}</th><th>{escape(tr('应用', lang=lang))}</th>"
+        f"<th>{escape(tr('空闲', lang=lang))}</th><th>{escape(tr('未记录', lang=lang))}</th>"
+        f"<th>{escape(tr('锁屏', lang=lang))}</th><th>{escape(tr('暂停', lang=lang))}</th>"
+        f"<th>{escape(tr('覆盖率', lang=lang))}</th><th>{escape(tr('头号应用', lang=lang))}</th></tr>"
     )
     body: list[str] = []
     peak_app = max((row.app_seconds for row in shown), default=0.0) or 1.0
@@ -519,7 +569,7 @@ def _daily_table(rows: list[DailyRow]) -> str:
         mini_width = max(1.0, row.app_seconds / peak_app * 100.0)
         kinds = row.kind_seconds
         body.append(
-            f"<tr><td>{escape(daily_label(row))}</td>"
+            f"<tr><td>{escape(daily_label(row, lang))}</td>"
             f'<td><span class="daily-mini"><span style="width:{mini_width:.1f}%;'
             f'background:{DAILY_COLORS[KIND_APP]}"></span></span>{escape(format_duration(row.app_seconds))}</td>'
             f"<td>{escape(format_duration(kinds[KIND_IDLE]))}</td>"
@@ -529,5 +579,9 @@ def _daily_table(rows: list[DailyRow]) -> str:
             f"<td>{escape(format_percent(row.coverage))}</td>"
             f"<td>{escape(top_text)}</td></tr>"
         )
-    caption = f"只列最近 {len(shown)} 天，共 {len(rows)} 天" if hidden > 0 else f"{len(rows)} 天"
+    caption = (
+        tr("只列最近 {shown} 天，共 {total} 天", lang=lang, shown=len(shown), total=len(rows))
+        if hidden > 0
+        else tr("{total} 天", lang=lang, total=len(rows))
+    )
     return f'<table class="daily-table"><caption class="muted">{escape(caption)}</caption>{head}{"".join(body)}</table>'

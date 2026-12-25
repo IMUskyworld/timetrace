@@ -7,6 +7,11 @@
 
 ### 新增
 
+- **中英双语界面**：CLI 输出/帮助/错误、console/HTML/JSON 报告、桌面控制面板与托盘菜单全部支持中文（默认）与 English；
+  切换入口：任意子命令 `--lang zh|en`、环境变量 `TIMETRACE_LANG=zh|en`、`config.json` 的 `"language": "zh"|"en"`
+  （优先级：命令行 > 环境变量 > config.json > 内置默认）；桌面控制面板提供「中文/English」按钮，仅在显式点击时
+  原子写回 `config.json` 的 `language` 键（保留其它配置，文件损坏时拒绝覆盖）。默认中文输出与既有测试逐字不变，
+  新增英文模式回归测试覆盖 CLI/报告/配置优先级/桌面与托盘纯函数
 - **演示资产**：`scripts/make_demo.py` 一条命令生成 21 天确定性合成数据并渲染 `docs/demo.html`
   （午饭回填/锁屏/周会暂停/休眠断档/排除项全演到），报告里的内联图表同时抽成
   `docs/demo-{daily,calendar,hourly}.svg`；README 上墙堆叠柱与热力图两张真实产出。

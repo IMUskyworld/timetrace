@@ -34,6 +34,18 @@ BUCKET_LABELS = {
     KIND_LOCKED: "（锁屏）",
 }
 
+BUCKET_LABELS_EN = {
+    KIND_IDLE: "(idle)",
+    KIND_PAUSED: "(paused)",
+    KIND_GAP: "(not recorded)",
+    KIND_LOCKED: "(locked)",
+}
+
+
+def bucket_labels(language: str = "zh") -> dict[str, str]:
+    """专用桶标签：中文默认，英文用 BUCKET_LABELS_EN。"""
+    return BUCKET_LABELS_EN if language == "en" else BUCKET_LABELS
+
 
 @dataclass(frozen=True, slots=True)
 class Sample:
